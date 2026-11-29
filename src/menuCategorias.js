@@ -47,6 +47,7 @@ export const CATEGORIAS = [
       { id: "radar_demanda", nombre: "Radar de Demanda", modulo: "radar_demanda",
         permiso: ["ver_radar_demanda", "registrar_demanda", "ver_resumen_demanda"] },
       { id: "ml", nombre: "MercadoLibre", modulo: "ml" },
+      { id: "venta_en_linea", nombre: "Venta en Línea", modulo: "venta_en_linea", permiso: "ver_venta_en_linea" },
       { id: "gerencia_ventas", nombre: "Objetivos", modulo: "pos",
         permiso: [
           "usar_gerente_ventas", "editar_objetivos_venta", "administrar_metas_personalizadas", "anular_capturas_metas", "cerrar_mes_objetivos",

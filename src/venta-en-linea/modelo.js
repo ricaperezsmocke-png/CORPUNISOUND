@@ -1,0 +1,121 @@
+/**
+ * modelo.js — Lógica pura de la pantalla de Venta en Línea (Entrega 1). Sin React: se prueba con node --test.
+ * El servidor es quien valida de verdad; aquí solo se evita mandar basura y se muestran los datos sin inventarlos.
+ */
+
+// Pesos escritos por una persona -> centavos enteros. Sin parseFloat * 100 (1.15 * 100 = 114.99999...).
+// Acepta "$12,500.50", "12500.5", "12500". Rechaza tercer decimal, negativos, texto y cero.
+export function pesosACentavos(texto) {
+  if (typeof texto !== "string") return null;
+  const limpio = texto.trim().replace(/^\$\s*/, "").replace(/,/g, "");
+  const m = /^(\d{1,7})(?:\.(\d{1,2}))?$/.exec(limpio);
+  if (!m) return null;
+  const centavos = Number(m[1]) * 100 + Number((m[2] || "").padEnd(2, "0"));
+  return centavos >= 1 ? centavos : null;
+}
+
+export function centavosATexto(centavos) {
+  if (!Number.isSafeInteger(centavos)) return "—";
+  const pesos = Math.floor(centavos / 100);
+  const resto = String(centavos % 100).padStart(2, "0");
+  return `$${String(pesos).replace(/\B(?=(\d{3})+(?!\d))/g, ",")}.${resto}`;
+}
+
+export const ESTADOS = {
+  autorizado: { texto: "Autorizado", tono: "verde" },
+  nuevo_por_aprobar: { texto: "Nuevo por aprobar", tono: "ambar" },
+  excluido: { texto: "Excluido", tono: "rojo" },
+  sin_precio: { texto: "Sin precio web", tono: "ambar" },
+  falta_foto: { texto: "Falta foto: se sabrá en la Entrega 2", tono: "gris" },
+  clave_vacia: { texto: "Sin clave en SICAR", tono: "rojo" },
+  clave_duplicada: { texto: "Clave repetida en una tienda", tono: "rojo" },
+  clasificacion_en_conflicto: { texto: "Clasificación SICAR en conflicto", tono: "rojo" },
+  identidad_sin_observar: { texto: "Cambió en SICAR: vuelve a cargar", tono: "rojo" },
+  sin_dato_cedis: { texto: "Sin dato CEDIS", tono: "gris" },
+  cero_cedis: { texto: "Cero en CEDIS", tono: "gris" },
+  cedis_negativa: { texto: "Existencia negativa en CEDIS", tono: "rojo" },
+  cantidad_con_decimales: { texto: "Cantidad con decimales", tono: "rojo" },
+  cedis_duplicado: { texto: "CEDIS con clave repetida", tono: "rojo" },
+  fecha_lectura_invalida: { texto: "Fecha de lectura inválida", tono: "rojo" },
+};
+
+// Un estado que el servidor mande y aquí no se conozca se muestra tal cual: nunca se esconde.
+export function etiquetasDeEstados(estados) {
+  return (Array.isArray(estados) ? estados : []).map((e) => ({ id: e, ...(ESTADOS[e] || { texto: e, tono: "gris" }) }));
+}
+
+// La revocación se distingue de la exclusión: las dos bloquean, pero la persona debe saber cuál fue.
+export function textoExclusion(exclusion) {
+  if (!exclusion) return null;
+  return exclusion.motivo === "revocacion" ? "Revocado por Victor" : "Excluido por Victor";
+}
+
+// Existencia de CEDIS: «sin dato» nunca se presenta como cero, y el decimal se muestra completo.
+export function textoCedis(cedis) {
+  if (!cedis || !cedis.dato_presente) return "Sin dato CEDIS";
+  const texto = String(cedis.saldo_texto ?? "");
+  const m = /^(-?\d+)\.(\d{4})$/.exec(texto);
+  if (!m) return texto || "—";
+  if (m[2] === "0000") return `${m[1]} ${Math.abs(Number(m[1])) === 1 ? "pieza" : "piezas"}`;
+  return `${m[1]}.${m[2]} (con decimales)`;
+}
+
+export function formatoFecha(iso) {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return "—";
+  return new Date(ms).toLocaleString("es-MX", { timeZone: "America/Mexico_City", dateStyle: "medium", timeStyle: "short" });
+}
+
+// Errores del servidor en palabras de quien usa la pantalla. 409 = alguien cambió algo: se vuelve a cargar.
+export function mensajeDeError(status, cuerpo) {
+  if (status === 401) return "Tu sesión terminó. Vuelve a iniciar sesión.";
+  if (status === 403) return cuerpo?.error || "No tienes permiso para esta acción.";
+  if (status === 409) return `${cuerpo?.error || "El dato cambió mientras lo veías."} Se volvió a cargar la lista.`;
+  if (status === 503 && cuerpo?.codigo === "CUENTA_AUTORIZADORA_NO_DISPONIBLE") return cuerpo.error;
+  if (status === 503) return cuerpo?.error || "El sistema no está disponible en este momento. Intenta de nuevo.";
+  return cuerpo?.error || "No se pudo completar la operación.";
+}
+
+export function alternarSeleccion(seleccion, clave) {
+  const siguiente = new Set(seleccion);
+  if (siguiente.has(clave)) siguiente.delete(clave);
+  else siguiente.add(clave);
+  return siguiente;
+}
+
+// Solo se manda lo que la persona marcó y que sigue en la lista: nunca «todo lo filtrado».
+export function loteDeAprobacion(seleccion, filas) {
+  const porClave = new Map((filas || []).filter((f) => f.clave).map((f) => [f.clave, f]));
+  return [...seleccion].filter((c) => porClave.has(c))
+    .map((clave) => ({ clave, revision_esperada: porClave.get(clave).autorizacion.revision }));
+}
+
+export const ACCIONES_HISTORIAL = {
+  autorizar_grupo: "Autorizó un grupo",
+  revocar_grupo: "Revocó un grupo",
+  autorizar_producto: "Autorizó el producto",
+  revocar_producto: "Revocó el producto",
+  excluir_producto: "Excluyó el producto",
+  levantar_exclusion: "Levantó la exclusión",
+  aprobar_nuevo: "Aprobó un producto nuevo",
+  precio_web: "Cambió el precio web",
+  invalidar_por_cambio_sicar: "Venció por un cambio en SICAR",
+  vincular_cuenta_autorizadora: "Vinculó la cuenta autorizadora",
+};
+
+const MOTIVOS = {
+  cambio_de_clasificacion_en_sicar: "cambió su departamento o categoría en SICAR",
+  cambio_de_clave_en_sicar: "cambió su clave en SICAR",
+  exclusion: "exclusión", revocacion: "revocación",
+};
+export const textoMotivo = (motivo) => (motivo ? MOTIVOS[motivo] || motivo.replace(/_/g, " ") : "");
+
+export function resumenHistorial(fila) {
+  const accion = ACCIONES_HISTORIAL[fila.accion] || fila.accion;
+  if (fila.accion === "precio_web") {
+    const antes = fila.antes?.precio_centavos, despues = fila.despues?.precio_centavos;
+    return `${accion}: ${antes == null ? "sin precio" : centavosATexto(antes)} → ${centavosATexto(despues)}`;
+  }
+  if (fila.accion === "autorizar_grupo") return `${accion} (${fila.despues?.miembros?.length ?? 0} productos)`;
+  return accion;
+}

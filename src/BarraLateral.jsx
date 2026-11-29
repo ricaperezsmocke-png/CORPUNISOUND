@@ -3,7 +3,7 @@ import {
   ShoppingCart, Landmark, Wallet, Boxes, ArrowRightLeft,
   Users, RadioTower, Store, Target,
   FileBarChart, Scale, ShieldAlert, ShieldCheck, DatabaseBackup, Settings, ClipboardCheck,
-  PackageSearch, Calculator, Truck, FileClock, FileSearch, ChevronRight, ChevronsLeft, ChevronsRight, Home,
+  PackageSearch, Calculator, Truck, FileClock, FileSearch, ChevronRight, ChevronsLeft, ChevronsRight, Home, Globe,
 } from "lucide-react";
 import { categoriasVisibles } from "./menuCategorias.js";
 
@@ -35,6 +35,7 @@ const ICONOS = {
   crm: Users,
   radar_demanda: RadioTower,
   ml: Store,
+  venta_en_linea: Globe,
   gerencia_ventas: Target,
   reportes: FileBarChart,
   estado_cuenta: Scale,
