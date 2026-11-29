@@ -179,3 +179,12 @@ test('durante el mantenimiento de una restauración no se escribe nada, pero sí
     assert.equal((await pedir('/api/venta-en-linea/catalogo', T.administradora)).status, 200);
   } finally { mantenimiento.desactivar(); }
 });
+
+test('un error nunca manda al navegador propiedades ajenas (Sentry pega token, cuerpo y permisos)', () => {
+  const { respuestaDeError } = require('./ventaEnLinea/rutas');
+  const { ErrorVentaWeb } = require('./ventaEnLinea/autorizaciones');
+  const e = new ErrorVentaWeb(409, 'LOTE_RECHAZADO', 'Rechazado', { rechazados: [{ clave: 'A' }] });
+  e.__SENTRY_ERROR_LOCAL_VARIABLES__ = [{ vars: { header: 'Bearer secreto' } }];
+  e.cualquierOtra = 'interno';
+  assert.deepEqual(respuestaDeError(e), { codigo: 'LOTE_RECHAZADO', error: 'Rechazado', rechazados: [{ clave: 'A' }] });
+});

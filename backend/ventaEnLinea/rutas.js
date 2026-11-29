@@ -26,8 +26,7 @@ function registrarRutasVentaEnLinea(app, { sqlite, DB, requiereLogin, requierePe
         console.error('[venta-en-linea]', e.message);
         return res.status(503).json({ codigo: 'NO_DISPONIBLE', error: 'No se pudo completar la operación de venta en línea.' });
       }
-      const { status, codigo, message, stack, ...extra } = e;
-      return res.status(status).json({ codigo, error: message, ...extra });
+      return res.status(e.status).json(respuestaDeError(e));
     }
   };
   const cuerpo = req => {
@@ -100,6 +99,15 @@ function registrarRutasVentaEnLinea(app, { sqlite, DB, requiereLogin, requierePe
   }));
 }
 
+// Solo campos de una lista permitida. Sentry pega a los errores propiedades enumerables con variables locales
+// (token de sesión, cuerpo, permisos): copiar el error completo las mandaba al navegador (encontrado en la prueba real).
+const CAMPOS_DE_ERROR = Object.freeze(['previsualizacion', 'rechazados', 'version_actual', 'motivo']);
+function respuestaDeError(e) {
+  const salida = { codigo: e.codigo, error: e.message };
+  for (const campo of CAMPOS_DE_ERROR) if (Object.hasOwn(e, campo)) salida[campo] = e[campo];
+  return salida;
+}
+
 // Historial descendente con cursor por id. Nunca devuelve credenciales: la bitácora no las guarda.
 function consultarHistorial(sqlite, q = {}) {
   const invalido = m => new az.ErrorVentaWeb(400, 'FILTRO_INVALIDO', m);
@@ -120,4 +128,4 @@ function consultarHistorial(sqlite, q = {}) {
     antes_json: undefined, despues_json: undefined })), siguiente_cursor: filas.length === limite ? filas[filas.length - 1].id : null };
 }
 
-module.exports = { registrarRutasVentaEnLinea, consultarHistorial };
+module.exports = { registrarRutasVentaEnLinea, consultarHistorial, respuestaDeError };
