@@ -724,6 +724,15 @@ if (repoSicar) registrarRutasSicar(app, {
   esAdministrador: token => DB.admin.roles.find(r => Number(r.id) === Number(token.rol_id))?.nombre === "Administrador",
 });
 
+// Venta en línea (Entrega 1): catálogo autorizado y precio web. La cuenta de Victor se vincula UNA vez al arrancar,
+// ya con DB cargado; si no se puede, la autorización queda cerrada (503) y el resto del sistema sigue normal.
+if (repoSicar) {
+  try { require("./ventaEnLinea/seguridad").activarCuentaAutorizadora(conexionSqlite, DB); }
+  catch (e) { console.error("[venta-en-linea] no se pudo activar la cuenta autorizadora:", e.message); }
+  require("./ventaEnLinea/rutas").registrarRutasVentaEnLinea(app, { sqlite: conexionSqlite, DB: () => DB, requiereLogin,
+    requierePermiso, resolverPermisos: resolverPermisosDeRol, mantenimiento });
+} else app.use("/api/venta-en-linea", (req, res) => res.status(503).json({ codigo: "SIN_PERSISTENCIA" }));
+
 // Auto-persistencia: guarda el DB después de cada mutación exitosa
 app.use((req, res, next) => {
   if (!["POST", "PUT", "DELETE", "PATCH"].includes(req.method)) return next();

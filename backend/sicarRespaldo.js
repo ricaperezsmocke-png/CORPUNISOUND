@@ -84,13 +84,13 @@ const conLeads = sqlite => TABLAS_LEADS.every(tabla => existe(sqlite, tabla));
 const versionLeads = sqlite => sqlite.prepare('SELECT version FROM centro_leads_schema_version WHERE id = 1').get()?.version ?? null;
 
 // Una decisión de venta en línea (aun revocada) o la cuenta autorizadora vinculada obliga a respaldar las nueve tablas.
-// La versión, el marcador de instalación y el índice de productos/fuentes se reconstruyen sin conceder autorización.
+// La versión, el marcador, el diagnóstico de activación y el índice de productos/fuentes no conceden nada: no cuentan.
 const DECISIONES_WEB = Object.freeze(['venta_web_grupos', 'venta_web_autorizaciones', 'venta_web_exclusiones',
   'venta_web_precios', 'venta_web_bitacora']);
 function hayDatosVentaWeb(sqlite) {
   const hay = tabla => !!sqlite.prepare(`SELECT 1 FROM ${tabla} LIMIT 1`).get();
   return DECISIONES_WEB.some(hay)
-    || !!sqlite.prepare("SELECT 1 FROM venta_web_config WHERE clave <> 'instalacion_inicial' LIMIT 1").get();
+    || !!sqlite.prepare("SELECT 1 FROM venta_web_config WHERE clave = 'cuenta_autorizadora' LIMIT 1").get();
 }
 const traeVentaWeb = manifiesto => Object.hasOwn(manifiesto?.conteos || {}, 'venta_web_config');
 
