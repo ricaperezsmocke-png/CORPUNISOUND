@@ -1,18 +1,11 @@
 const crypto = require('node:crypto');
-const { normalizarClave, normalizarGrupo } = require('./catalogo');
+const { normalizarFuente, huellaDe } = require('./identidad');
 
 // Observación de cambios SICAR para venta en línea (Entrega 1, Tarea 4).
 // `venta_web_fuentes` es la foto de cada (sucursal_id, art_id) que ya vio el módulo. Al comparar la foto con el
 // artículo vigente se decide si una clave cambió de identidad o de clasificación. Nunca autoriza nada: solo sube
 // revisiones (lo que vence aprobaciones viejas) y deja constancia. Corre dentro de la transacción de quien llama.
 const ACTOR_SISTEMA = Object.freeze({ id: null, login: 'sistema', nombre: 'Sistema (cambio en SICAR)' });
-
-const huellaDe = f => JSON.stringify([f.clave, f.departamento, f.categoria]);
-
-function normalizarFuente(a) {
-  return { sucursal_id: a.sucursal_id, art_id: String(a.art_id), clave: normalizarClave(a.clave) || null,
-    departamento: normalizarGrupo(a.departamento), categoria: normalizarGrupo(a.categoria) };
-}
 
 // Estado de identidad de una clave según la foto: clasificaciones distintas y si hay dos artículos en una tienda.
 function estadoClave(sqlite, clave) {

@@ -1,5 +1,6 @@
 const { CEDIS } = require('./constantes');
 const { diezmilesimasATexto, SIN_CONTACTO_HORAS } = require('../sicarExistencias');
+const { normalizarClave, normalizarGrupo, normalizarFuente, huellaDe } = require('./identidad');
 
 // Catálogo lógico de venta en línea (Entrega 1). Solo lee: ninguna consulta concede, cambia ni registra nada.
 // La identidad web es la clave SICAR normalizada; el detalle conserva siempre (sucursal_id, art_id).
@@ -9,7 +10,7 @@ const TAMANO_MAX = 100;
 const Q_MAX = 120;
 const ESTADOS = Object.freeze(['clave_vacia', 'clave_duplicada', 'clasificacion_en_conflicto', 'sin_dato_cedis',
   'cero_cedis', 'cedis_negativa', 'cantidad_con_decimales', 'cedis_duplicado', 'fecha_lectura_invalida', 'sin_precio',
-  'falta_foto']);
+  'falta_foto', 'autorizado', 'excluido', 'nuevo_por_aprobar', 'identidad_sin_observar']);
 // Estados que impiden autorizar: la clave no identifica un solo artículo confiable.
 const BLOQUEAN_AUTORIZACION = new Set(['clave_vacia', 'clave_duplicada']);
 
@@ -21,14 +22,6 @@ class ErrorCatalogo extends Error {
   }
 }
 
-// NFC y recorte de extremos; sensible a mayúsculas. No se quitan ceros, signos ni acentos: es identidad, no búsqueda.
-function normalizarClave(clave) {
-  return clave == null ? '' : String(clave).normalize('NFC').trim();
-}
-function normalizarGrupo(valor) {
-  const texto = valor == null ? '' : String(valor).normalize('NFC').trim();
-  return texto || null;
-}
 function paraBuscar(texto) {
   return String(texto ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 }
@@ -57,6 +50,63 @@ function leerPrecios(sqlite) {
 
 // Sin vigencia por renglón (corrección de la revisión, plan E1): el agente solo manda cambios, así que la fecha del
 // renglón es «último cambio recibido», no frescura. El aviso general es el contacto de CEDIS.
+// Decisiones vigentes de venta en línea, leídas una vez por consulta.
+function leerDecisiones(sqlite) {
+  const porClave = (filas, varias) => {
+    const m = new Map();
+    for (const f of filas) {
+      if (varias) m.set(f.clave, [...(m.get(f.clave) || []), f]);
+      else m.set(f.clave, f);
+    }
+    return m;
+  };
+  const foto = new Map();
+  const fotoPorClave = new Map();
+  for (const f of sqlite.prepare('SELECT sucursal_id, art_id, clave, fingerprint FROM venta_web_fuentes').all()) {
+    foto.set(`${f.sucursal_id}:${f.art_id}`, f.fingerprint);
+    if (f.clave) fotoPorClave.set(f.clave, (fotoPorClave.get(f.clave) || 0) + 1);
+  }
+  return {
+    productos: porClave(sqlite.prepare('SELECT * FROM venta_web_productos').all()),
+    autorizaciones: porClave(sqlite.prepare('SELECT * FROM venta_web_autorizaciones WHERE activa = 1').all(), true),
+    exclusiones: porClave(sqlite.prepare('SELECT * FROM venta_web_exclusiones WHERE activa = 1').all()),
+    grupos: sqlite.prepare('SELECT * FROM venta_web_grupos WHERE activo = 1').all(),
+    foto, fotoPorClave,
+  };
+}
+
+// Un grupo es una foto: coincidir con su selector no autoriza, solo hace al producto candidato de «nuevos por aprobar».
+function coincideGrupo(g, departamento, categoria) {
+  return g.departamento === departamento && (g.tipo === 'departamento' || g.categoria === categoria);
+}
+
+// Fallo cerrado: si la foto observada no coincide con los artículos SICAR actuales, nada de esa clave vale.
+function identidadObservada(clave, fuentes, d) {
+  if (!d.productos.has(clave) || d.fotoPorClave.get(clave) !== fuentes.length) return false;
+  return fuentes.every(f => d.foto.get(`${f.sucursal_id}:${String(f.art_id)}`) === huellaDe(normalizarFuente(f)));
+}
+
+function autorizacionDe(clave, fuentes, departamento, categoria, conflicto, autorizable, d) {
+  const producto = d.productos.get(clave);
+  const revision = producto?.revision_aprobacion ?? null;
+  const identidad = identidadObservada(clave, fuentes, d);
+  const gruposActivos = new Map(d.grupos.map(g => [g.id, g]));
+  const vigentes = (d.autorizaciones.get(clave) || []).filter(a => a.origen_tipo === 'individual' || gruposActivos.has(a.origen_id));
+  const actual = vigentes.filter(a => a.revision_aprobada === revision);
+  const exclusion = d.exclusiones.get(clave) || null;
+  const efectiva = identidad && autorizable && !exclusion && actual.length > 0;
+  const coincidentes = conflicto || !departamento ? [] : d.grupos.filter(g => coincideGrupo(g, departamento, categoria));
+  const vencida = vigentes.some(a => a.revision_aprobada < revision);
+  const nuevo = !efectiva && !exclusion && autorizable && identidad
+    && (vencida || coincidentes.length > 0 || producto?.pendiente_revision === 1);
+  return {
+    revision, identidad_observada: identidad, efectiva, nuevo,
+    origenes: actual.map(a => ({ tipo: a.origen_tipo, grupo_id: a.origen_tipo === 'grupo' ? a.origen_id : null })),
+    exclusion: exclusion ? { motivo: exclusion.motivo, version: exclusion.version } : null,
+    grupos_coincidentes: coincidentes.map(g => g.id),
+  };
+}
+
 function saldoCedis(fuentesCedis, contacto, ahora) {
   const base = { sucursal_id: CEDIS, dato_presente: false, saldo_diezmilesimas: null, saldo_texto: null,
     ultimo_cambio_recibido_en: null, ultimo_contacto_cedis_en: contacto.ultimo_contacto,
@@ -75,7 +125,7 @@ function saldoCedis(fuentesCedis, contacto, ahora) {
     ultimo_cambio_recibido_en: f.cambio, motivo };
 }
 
-function armarProducto(clave, fuentes, precios, contacto, ahora) {
+function armarProducto(clave, fuentes, precios, contacto, ahora, decisiones) {
   const estados = [];
   const porTienda = new Map();
   for (const f of fuentes) porTienda.set(f.sucursal_id, (porTienda.get(f.sucursal_id) || 0) + 1);
@@ -91,12 +141,18 @@ function armarProducto(clave, fuentes, precios, contacto, ahora) {
   const precio = clave ? precios.get(clave) ?? null : null;
   if (precio == null) estados.push('sin_precio');
   estados.push('falta_foto');
+  const autorizable = !estados.some(e => BLOQUEAN_AUTORIZACION.has(e));
+  const autorizacion = clave ? autorizacionDe(clave, fuentes, departamento, categoria, conflicto, autorizable, decisiones) : null;
+  if (autorizacion && !autorizacion.identidad_observada) estados.push('identidad_sin_observar');
+  if (autorizacion?.efectiva) estados.push('autorizado');
+  if (autorizacion?.exclusion) estados.push('excluido');
+  if (autorizacion?.nuevo) estados.push('nuevo_por_aprobar');
   const principal = deCedis[0] || fuentes[0];
   return {
     clave: clave || null, descripcion: principal.descripcion, departamento, categoria,
     fuentes: fuentes.map(f => ({ sucursal_id: f.sucursal_id, art_id: f.art_id, clave: f.clave,
       departamento: f.departamento, categoria: f.categoria })),
-    cedis, precio_centavos: precio, estados, autorizable: !estados.some(e => BLOQUEAN_AUTORIZACION.has(e)),
+    cedis, precio_centavos: precio, estados, autorizable, autorizacion,
     foto: 'pendiente_entrega_2', publicable: false,
   };
 }
@@ -113,6 +169,7 @@ function comparar(a, b) {
 function construirCatalogo(sqlite, ahora) {
   const contacto = contactoCedis(sqlite, ahora);
   const precios = leerPrecios(sqlite);
+  const decisiones = leerDecisiones(sqlite);
   const grupos = new Map();
   for (const f of leerFuentes(sqlite)) {
     const clave = normalizarClave(f.clave);
@@ -120,7 +177,7 @@ function construirCatalogo(sqlite, ahora) {
     if (!grupos.has(llave)) grupos.set(llave, { clave, fuentes: [] });
     grupos.get(llave).fuentes.push(f);
   }
-  const productos = [...grupos.values()].map(g => armarProducto(g.clave, g.fuentes, precios, contacto, ahora));
+  const productos = [...grupos.values()].map(g => armarProducto(g.clave, g.fuentes, precios, contacto, ahora, decisiones));
   return { productos: productos.sort(comparar), contacto };
 }
 
