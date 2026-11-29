@@ -43,9 +43,9 @@ function leerFuentes(sqlite) {
 
 // Un precio solo vale para la generación de identidad vigente de su clave: un cambio de clave no lo hereda.
 function leerPrecios(sqlite) {
-  const filas = sqlite.prepare(`SELECT p.clave, p.precio_centavos FROM venta_web_precios p
+  const filas = sqlite.prepare(`SELECT p.clave, p.precio_centavos, p.version FROM venta_web_precios p
     JOIN venta_web_productos v ON v.clave = p.clave AND v.generacion_identidad = p.generacion_identidad`).all();
-  return new Map(filas.map(f => [f.clave, f.precio_centavos]));
+  return new Map(filas.map(f => [f.clave, f]));
 }
 
 // Sin vigencia por renglón (corrección de la revisión, plan E1): el agente solo manda cambios, así que la fecha del
@@ -138,7 +138,8 @@ function armarProducto(clave, fuentes, precios, contacto, ahora, decisiones) {
   const deCedis = fuentes.filter(f => f.sucursal_id === CEDIS);
   const cedis = saldoCedis(deCedis, contacto, ahora);
   if (cedis.motivo) estados.push(cedis.motivo);
-  const precio = clave ? precios.get(clave) ?? null : null;
+  const filaPrecio = clave ? precios.get(clave) ?? null : null;
+  const precio = filaPrecio ? filaPrecio.precio_centavos : null;
   if (precio == null) estados.push('sin_precio');
   estados.push('falta_foto');
   const autorizable = !estados.some(e => BLOQUEAN_AUTORIZACION.has(e));
@@ -152,7 +153,7 @@ function armarProducto(clave, fuentes, precios, contacto, ahora, decisiones) {
     clave: clave || null, descripcion: principal.descripcion, departamento, categoria,
     fuentes: fuentes.map(f => ({ sucursal_id: f.sucursal_id, art_id: f.art_id, clave: f.clave,
       departamento: f.departamento, categoria: f.categoria })),
-    cedis, precio_centavos: precio, estados, autorizable, autorizacion,
+    cedis, precio_centavos: precio, precio_version: filaPrecio ? filaPrecio.version : 0, estados, autorizable, autorizacion,
     foto: 'pendiente_entrega_2', publicable: false,
   };
 }
