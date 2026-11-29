@@ -35,6 +35,7 @@ const MODULOS_QUE_REQUIEREN_PERMISOS = [
   "cuenta_comun",
   "respaldos",
   "radar_demanda",
+  "venta_en_linea",
 ];
 
 function validarSistemaDePermisos() {
