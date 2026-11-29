@@ -70,4 +70,4 @@ function consultarExistenciasSicar(sqlite, { q, solo, pagina } = {}, ahora = new
   return { tiendas, renglones, pagina: actual, paginas };
 }
 
-module.exports = { consultarExistenciasSicar, diezmilesimasATexto };
+module.exports = { consultarExistenciasSicar, diezmilesimasATexto, SIN_CONTACTO_HORAS };
