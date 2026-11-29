@@ -2,6 +2,7 @@ const { esPublicoSicar } = require('./sicarVinculos');
 const { artIdsDelLote, marcarPendientes } = require('./seguimientoFactura/pendientes');
 const { aDiezmilesimas } = require('./cantidades');
 const { observarExistencias } = require('./resurtido/existenciaDiaria');
+const { migrarVentaEnLinea } = require('./ventaEnLinea/migracion');
 
 class ErrorSicar extends Error {
   constructor(codigo, mensaje, siguienteSecuencia) {
@@ -617,6 +618,7 @@ function crearRepositorioSicar(sqlite, { clientesNativos, alGuardarCompras } = {
       }
       sqlite.prepare('INSERT INTO sicar_esquema(version, aplicada) VALUES (2, ?)').run(new Date().toISOString());
     }
+    migrarVentaEnLinea(sqlite);
   })();
   const sentencias = prepararEscrituras(sqlite);
   const leerEstado = sqlite.prepare('SELECT siguiente_secuencia, ultima_recepcion FROM sicar_tiendas WHERE sucursal_id=?');

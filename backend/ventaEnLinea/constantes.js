@@ -1,0 +1,4 @@
+const CEDIS = 6;
+const MAX_PRECIO_WEB_CENTAVOS = 100000000;
+
+module.exports = { CEDIS, MAX_PRECIO_WEB_CENTAVOS };
