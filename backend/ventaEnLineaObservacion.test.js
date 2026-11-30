@@ -13,15 +13,18 @@ function preparar(t) {
 function art(art_id, clave, categoria = 'ELECTRICAS', departamento = 'GUITARRAS') {
   return { art_id: String(art_id), clave, descripcion: `Artículo ${art_id}`, categoria, departamento };
 }
-function recibir(f, sucursalId, articulos) {
+function armarLote(f, sucursalId, articulos, extra = {}) {
   secuencia += 1;
   const sequence = String(secuencia);
   const lote = { schema_version: 1, mapping_version: 'prueba-v1', batch_id: `lote-${sequence}`, sequence,
-    clientes: [], ventas: [], articulos };
+    clientes: [], ventas: [], articulos, ...extra };
   const estado = f.repo.estado(sucursalId);
   lote.sequence = estado?.siguiente_secuencia ?? sequence;
   lote.batch_id = `lote-${sucursalId}-${lote.sequence}`;
-  return f.repo.aplicarLote({ sucursalId, lote, hash: `hash-${sucursalId}-${lote.sequence}` });
+  return { sucursalId, lote, hash: `hash-${sucursalId}-${lote.sequence}` };
+}
+function recibir(f, sucursalId, articulos, extra) {
+  return f.repo.aplicarLote(armarLote(f, sucursalId, articulos, extra));
 }
 const producto = (f, clave) => f.sqlite.prepare('SELECT * FROM venta_web_productos WHERE clave = ?').get(clave);
 const bitacora = f => f.sqlite.prepare("SELECT * FROM venta_web_bitacora WHERE accion = 'invalidar_por_cambio_sicar'").all();
@@ -121,14 +124,63 @@ test('una tienda nueva con la misma clave y clasificación no invalida; un art_i
 
 test('cambios de descripción o de existencias no invalidan, y repetir el lote no duplica historial', t => {
   const f = preparar(t);
-  recibir(f, 6, [art(1, 'G')]);
+  recibir(f, 6, [art(1, 'G')], { existencias: [{ art_id: '1', existencia: '3' }] });
   aprobar(f, 'G');
   recibir(f, 6, [{ ...art(1, 'G'), descripcion: 'NUEVA DESCRIPCIÓN' }]);
-  recibir(f, 6, [art(1, 'G')]);
-  recibir(f, 6, [art(1, 'G', 'ACUSTICAS')]);
-  recibir(f, 6, [art(1, 'G', 'ACUSTICAS')]);
-  assert.equal(producto(f, 'G').revision_aprobacion, 2);
+  recibir(f, 6, [art(1, 'G')], { existencias: [{ art_id: '1', existencia: '7' }] });
+  recibir(f, 6, [], { existencias: [{ art_id: '1', existencia: null }] });
+  const existencia = f.sqlite.prepare("SELECT count(*) n FROM sicar_existencias WHERE sucursal_id=6 AND art_id='1'").get().n;
+  assert.equal(existencia, 0, 'El lote de existencias sí se aplicó');
+  assert.equal(producto(f, 'G').revision_aprobacion, 1, 'Existencias y descripción no vencen la aprobación');
+  assert.deepEqual(bitacora(f), []);
+  const cambio = armarLote(f, 6, [art(1, 'G', 'ACUSTICAS')], { existencias: [{ art_id: '1', existencia: '2' }] });
+  f.repo.aplicarLote(cambio);
+  f.repo.aplicarLote(cambio);
+  assert.equal(producto(f, 'G').revision_aprobacion, 2, 'El mismo lote reenviado no vuelve a subir la revisión');
   assert.equal(bitacora(f).length, 1);
+});
+
+test('un cambio de clasificación en una tienda invalida aunque el conjunto de clasificaciones no cambie', t => {
+  const f = preparar(t);
+  recibir(f, 6, [art(1, 'G', 'A')]);
+  recibir(f, 2, [art(50, 'G', 'B')]);
+  recibir(f, 3, [art(70, 'G', 'A')]);
+  aprobar(f, 'G');
+  const antes = producto(f, 'G').revision_aprobacion;
+  recibir(f, 6, [art(1, 'G', 'B')]);
+  const p = producto(f, 'G');
+  assert.equal(p.revision_aprobacion, antes + 1, 'CEDIS pasó de A a B: la aprobación vence');
+  assert.equal(p.pendiente_revision, 1);
+  assert.equal(p.motivo, 'cambio_de_clasificacion_en_sicar');
+  assert.equal(bitacora(f).length, 1);
+});
+
+test('la clave nueva de un producto aprobado queda pendiente de revisión, sin heredar precio ni permiso', t => {
+  const f = preparar(t);
+  recibir(f, 6, [art(1, 'A'), art(2, 'C')]);
+  recibir(f, 2, [art(9, 'D')]);
+  aprobar(f, 'A');
+  aprobar(f, 'C');
+  ponerPrecio(f, 'A', 500000);
+  recibir(f, 6, [art(1, 'B'), art(2, 'D')]);
+  for (const clave of ['B', 'D']) {
+    const p = producto(f, clave);
+    assert.equal(p.pendiente_revision, 1, `${clave} debe aparecer en «Nuevos por aprobar»`);
+    assert.equal(p.motivo, 'cambio_de_clave_en_sicar');
+    const n = f.sqlite.prepare('SELECT count(*) n FROM venta_web_autorizaciones WHERE clave = ?').get(clave).n;
+    assert.equal(n, 0, `${clave} no hereda la autorización`);
+  }
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM venta_web_precios WHERE clave='B'").get().n, 0);
+  const claves = bitacora(f).map(b => b.clave).sort();
+  assert.deepEqual(claves, ['A', 'B', 'C', 'D'], 'Queda constancia de la clave vieja y de la nueva');
+});
+
+test('renombrar la clave de un producto nunca aprobado no lo manda a revisión', t => {
+  const f = preparar(t);
+  recibir(f, 6, [art(1, 'A')]);
+  recibir(f, 6, [art(1, 'B')]);
+  assert.equal(producto(f, 'B').pendiente_revision, 0);
+  assert.deepEqual(bitacora(f), []);
 });
 
 test('si la observación falla, el lote SICAR completo se revierte', t => {

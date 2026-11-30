@@ -250,10 +250,12 @@ export default function VentaEnLinea({ usuario }) {
       <p className="mt-1 text-sm text-slate-600">
         Qué productos de CEDIS pueden ir a la página y a MercadoLibre, y su precio web. Todavía no se publica nada: eso llega en la Entrega 2.
       </p>
-      {datos?.cedis?.sin_contacto && (
+      {datos?.cedis?.sin_contacto ? (
         <p className={AVISO} role="status">
           CEDIS no ha mandado datos en más de 24 horas (último contacto: {formatoFecha(datos.cedis.ultimo_contacto)}). Las existencias pueden no estar al día.
         </p>
+      ) : datos?.cedis?.ultimo_contacto && (
+        <p className="mt-2 text-sm text-slate-600">Último contacto de CEDIS: {formatoFecha(datos.cedis.ultimo_contacto)}.</p>
       )}
       {datos && capacidades.autorizacion_disponible === false && (
         <p className={AVISO} role="status">
