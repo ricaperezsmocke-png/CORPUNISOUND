@@ -17,8 +17,8 @@ export default function CapturistasPrecio() {
   const [error, setError] = useState("");
   const [ocupado, setOcupado] = useState(false);
 
+  // Recargar nunca borra el error de la operación anterior: Victor tiene que ver por qué no se aplicó su cambio.
   const cargar = useCallback(async () => {
-    setError("");
     try {
       setDatos(await ventaEnLinea.capturistas());
     } catch (e) {
@@ -35,10 +35,9 @@ export default function CapturistasPrecio() {
       setElegida("");
     } catch (e) {
       setError(e.message);
-    } finally {
-      setOcupado(false);
-      cargar();
     }
+    await cargar();
+    setOcupado(false);
   };
 
   if (!datos) return error ? <p className={ERROR} role="alert">{error}</p> : <p className="text-sm text-slate-600">Cargando…</p>;

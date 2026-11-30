@@ -129,7 +129,12 @@ test('lista de capturistas: solo Victor la ve y la cambia; apuntar y quitar abre
   for (const t of [T.gerente, T.administradora, T.cajera]) {
     assert.equal((await pedir('/api/venta-en-linea/capturistas', t)).status, 403);
     assert.equal((await pedir('/api/venta-en-linea/capturistas/agregar', t, { usuario_id: 802, version_esperada: 1 })).status, 403);
+    assert.equal((await pedir('/api/venta-en-linea/capturistas/quitar', t, { usuario_id: 803, version_esperada: 1 })).status, 403);
   }
+  const eventos = () => sqlite.prepare("SELECT accion, actor_login, despues_json FROM venta_web_bitacora WHERE accion LIKE '%capturista%'")
+    .all().map(b => [b.accion, b.actor_login, JSON.parse(b.despues_json).login]);
+  assert.deepEqual(eventos(), [], 'Los intentos rechazados no dejan nada');
+  const listaInicial = sqlite.prepare("SELECT valor_json FROM venta_web_config WHERE clave = 'capturistas_precio'").get().valor_json;
   const l = await pedir('/api/venta-en-linea/capturistas', T.victor);
   assert.equal(l.status, 200);
   assert.deepEqual(l.datos.cuentas.map(c => [c.login, c.vigente]), [['administradora', true]]);
@@ -141,12 +146,13 @@ test('lista de capturistas: solo Victor la ve y la cambia; apuntar y quitar abre
   assert.equal((await pedir('/api/venta-en-linea/capturistas/quitar', T.victor, { usuario_id: 802, version_esperada: 1 })).status, 409);
   assert.equal((await pedir('/api/venta-en-linea/capturistas/quitar', T.victor, { usuario_id: 802, version_esperada: 2 })).status, 200);
   assert.equal((await pedir('/api/venta-en-linea/precio', T.gerente, { ...precio, version_esperada: 1 }, 'PUT')).status, 403);
+  assert.deepEqual(eventos(), [['agregar_capturista_precio', 'victor', 'gerente'], ['quitar_capturista_precio', 'victor', 'gerente']]);
   const h = await pedir('/api/venta-en-linea/historial', T.victor);
-  const acciones = h.datos.filas.map(f => [f.accion, f.actor_login]);
-  assert.ok(acciones.some(([x, y]) => x === 'agregar_capturista_precio' && y === 'victor'));
-  assert.ok(acciones.some(([x, y]) => x === 'quitar_capturista_precio' && y === 'victor'));
+  assert.equal(h.datos.filas.filter(f => /capturista/.test(f.accion)).length, 2, 'El historial muestra el alta y la baja');
+  // Deja la base como la encontró para las pruebas siguientes de este archivo: lista, versión, precio y bitácora.
   sqlite.prepare("DELETE FROM venta_web_precios WHERE clave = 'P/1'").run();
   sqlite.prepare("DELETE FROM venta_web_bitacora WHERE clave = 'P/1' OR accion LIKE '%capturista%'").run();
+  sqlite.prepare("UPDATE venta_web_config SET valor_json = ? WHERE clave = 'capturistas_precio'").run(listaInicial);
 });
 
 test('flujo de Victor: previsualizar, autorizar grupo, precio de la administradora y historial con su autor real', async () => {
