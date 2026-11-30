@@ -91,6 +91,13 @@ test("GET solo expone historial a administrar_roles", async () => {
   const resultado = await peticion("sucursales", "GET");
   assert.deepEqual(resultado.datos[0].ubicacion_historial, [{ usuario_id: 901, lat: 16.9 }]);
 });
+test("una cuenta desactivada con sesión abierta ya no ve ubicaciones ni historial de las tiendas", async () => {
+  app.DB.admin.usuarios.find((u) => u.id === 901).activo = false;
+  const resultado = await peticion("sucursales", "GET");
+  assert.equal(resultado.status, 200, "La lista pública de tiendas se sigue entregando");
+  for (const campo of ["lat", "lng", "ubicacion_historial"]) assert.equal(campo in resultado.datos[0], false, campo);
+});
+
 test("tiendas sin_ubicacion siguen rechazadas", async () => {
   const antes = structuredClone(app.DB);
   assert.equal((await peticion("sucursales/5/ubicacion", "PUT", { lat: 1, lng: 1 })).status, 400);

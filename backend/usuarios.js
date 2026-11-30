@@ -50,8 +50,15 @@ function usuariosQueChocanAlNormalizar(DB) {
     .map(([clave, usuarios]) => ({ clave, usuarios }));
 }
 
-function siguienteId(lista) {
-  return lista.length ? Math.max(...lista.map((x) => x.id)) + 1 : 1;
+/**
+ * Número para una cuenta nueva. NUNCA reutiliza el de una cuenta borrada: antes era "el más alto + 1", y al borrar
+ * la cuenta más reciente la siguiente heredaba su número —y con él la sesión abierta de la borrada y su rastro en
+ * ventas y bitácoras—. `DB.admin.ultimo_usuario_id` recuerda el más alto que se ha dado; viaja con el DB.
+ */
+function siguienteIdUsuario(DB) {
+  const ultimo = Math.max(0, Number(DB.admin.ultimo_usuario_id) || 0, ...DB.admin.usuarios.map((u) => Number(u.id) || 0));
+  DB.admin.ultimo_usuario_id = ultimo + 1;
+  return ultimo + 1;
 }
 
 function listarUsuarios(DB) {
@@ -146,7 +153,7 @@ async function crearUsuario(DB, datos, autor = null) {
   if (DB.admin.usuarios.some((u) => normalizarUsuario(u.usuario) === normalizarUsuario(datos.usuario))) throw new Error("Ese nombre de usuario ya existe");
 
   const nuevo = {
-    id: siguienteId(DB.admin.usuarios),
+    id: siguienteIdUsuario(DB),
     nombre: datos.nombre.trim(),
     usuario: datos.usuario.trim(),
     password_hash: hash,

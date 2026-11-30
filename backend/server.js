@@ -69,7 +69,11 @@ const {
 } = require("./objetivosActividades");
 const { listarVendedores, crearVendedor, actualizarVendedor, desactivarVendedor, estaActivo } = require("./vendedores");
 const { validarSistemaDePermisos } = require("./validarPermisos");
-const { requiereLogin, requierePermiso, requiereAlcanceGlobal, firmarToken, verificarToken, alcanceSucursal, dentroDeAlcance, sucursalDeEscritura, sucursalDelFormulario, validarUbicacionLogin, mensajePorMotivoUbicacion, invalidarSesionesAnterioresA, configurarRevisionDeCuenta } = require("./auth");
+const {
+  requiereLogin, requierePermiso, requiereAlcanceGlobal, firmarToken, revisarSesion, alcanceSucursal, dentroDeAlcance,
+  sucursalDeEscritura, sucursalDelFormulario, validarUbicacionLogin, mensajePorMotivoUbicacion, invalidarSesionesAnterioresA,
+  configurarRevisionDeCuenta,
+} = require("./auth");
 const { consultarModulo, tablasConsultables } = require("./consultarModulo");
 const { listarRoles, obtenerRol, permisosDeRol, crearRol, actualizarRol, eliminarRol, clonarRol, sembrarRolesIniciales, reconciliarRoles } = require("./roles");
 const { sembrarCategoriasGastos } = require("./gastosCategorias");
@@ -668,7 +672,7 @@ const resolverPermisosDeRol = (rolId) => permisosDeRol(DB, rolId);
 configurarRevisionDeCuenta((usuarioId) => {
   const cuenta = (DB.admin.usuarios || []).find((u) => u.id === Number(usuarioId));
   if (!cuenta || cuenta.activo === false) return null;
-  return { rol_id: cuenta.rol_id };
+  return { rol_id: cuenta.rol_id, creado_en: cuenta.creado_en ?? null };
 });
 
 /**
@@ -1828,12 +1832,10 @@ app.get("/api/sucursales", (req, res) => {
   const header = req.headers.authorization || "";
   const token = header.startsWith("Bearer ") ? header.slice(7) : null;
   let puedeVerUbicacion = false;
-  if (token) {
-    try {
-      const payload = verificarToken(token);
-      puedeVerUbicacion = resolverPermisosDeRol(payload.rol_id).includes("administrar_roles");
-    } catch { /* token inválido o ausente: se trata como no autenticado */ }
-  }
+  // La sesión se revisa completa (cuenta viva, activa, la misma, corte por restauración), no solo su firma: una
+  // cuenta desactivada con el token aún vigente seguía viendo la ubicación GPS de las tiendas.
+  const sesion = token ? revisarSesion(token) : null;
+  if (sesion?.ok) puedeVerUbicacion = resolverPermisosDeRol(sesion.datos.rol_id).includes("administrar_roles");
   if (puedeVerUbicacion) return res.json(DB.pos.sucursales);
   res.json(DB.pos.sucursales.map(({ lat, lng, fecha_alta, creada_por, ubicacion_historial, ...resto }) => resto));
 });

@@ -105,7 +105,9 @@ test("preparación: liga cuentas de prueba con vendedores", async () => {
 
 let ANA_ID = null;
 let CARLOS_ID = null;
-const tokenDe = (id, nombre) => firmarToken({ id, nombre, rol_id: 3, sucursal_id: 1 });
+// La sesión se firma con la cuenta REAL (como el login): lleva su fecha de alta, y una sesión con otra fecha
+// es la de una cuenta distinta que tuvo ese número.
+const tokenDe = (id, nombre) => firmarToken({ ...app.DB.admin.usuarios.find((u) => u.id === id), id, nombre, rol_id: 3, sucursal_id: 1 });
 
 test("una cuenta ligada ve SU tablero", async () => {
   const r = await pedir("/api/gerente-ventas/1", {

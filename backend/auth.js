@@ -35,9 +35,12 @@ async function verificarPassword(passwordPlano, hash) {
   return bcrypt.compare(passwordPlano, hash);
 }
 
+// La sesión lleva la fecha de alta de la cuenta: el id solo no basta para saber que sigue siendo la MISMA cuenta
+// (antes de 2026-11-30 los ids se reciclaban). Las cuentas históricas sin fecha firman null.
 function firmarToken(usuario) {
   return jwt.sign(
-    { id: usuario.id, nombre: usuario.nombre, rol_id: usuario.rol_id, sucursal_id: usuario.sucursal_id },
+    { id: usuario.id, nombre: usuario.nombre, rol_id: usuario.rol_id, sucursal_id: usuario.sucursal_id,
+      cuenta_creada_en: usuario.creado_en ?? null },
     JWT_SECRET,
     { expiresIn: EXPIRA_EN }
   );
@@ -82,49 +85,53 @@ function sesionesValidasDesde() {
 let revisarCuenta = null;
 function configurarRevisionDeCuenta(fn) { revisarCuenta = fn; }
 
+/**
+ * Revisa una sesión completa: firma, corte por restauración, cuenta viva y activa, y que sea la MISMA cuenta.
+ * La usan `requiereLogin` y cualquier ruta que lea el token por su cuenta: nadie debe confiar en la firma sola.
+ * Devuelve { ok: true, datos } con el rol refrescado desde la cuenta viva, o { ok: false, status, error }.
+ */
+function revisarSesion(token) {
+  if (!token) return { ok: false, status: 401, error: "No autenticado" };
+  let datos;
+  try {
+    datos = verificarToken(token);
+  } catch {
+    return { ok: false, status: 401, error: "Sesión inválida o expirada" };
+  }
+  // `iat` viene en segundos. Se compara con el corte redondeado hacia abajo al
+  // segundo para no rechazar por error un token emitido en el mismo segundo.
+  if (sesionesValidasDesdeMs && Number(datos.iat) * 1000 < Math.floor(sesionesValidasDesdeMs / 1000) * 1000) {
+    return { ok: false, status: 401, error: "Se restauró un respaldo del sistema. Vuelve a iniciar sesión." };
+  }
+  /**
+   * El token dura 12 horas: sin esta consulta, desactivar a una persona NO la sacaba del sistema (comprobado: su
+   * sesión seguía abriendo productos, ventas y clientes). Se consulta la cuenta VIVA en cada petición; es una
+   * búsqueda en un arreglo de unas decenas de usuarios en memoria. Y se refresca el `rol_id`: el token lo lleva
+   * congelado y los ids de rol se reciclan, así que podía despertar con los permisos de otro rol.
+   */
+  if (revisarCuenta) {
+    const cuenta = revisarCuenta(datos.id);
+    if (!cuenta) return { ok: false, status: 401, error: "Tu cuenta ya no está activa. Habla con quien administra el sistema." };
+    // Misma cuenta, no solo mismo número. Un token emitido antes de este cambio no trae el dato: vale hasta
+    // vencer (12 h) porque desde el cambio los números de cuenta ya no se reutilizan.
+    if (Object.hasOwn(datos, "cuenta_creada_en") && (cuenta.creado_en ?? null) !== datos.cuenta_creada_en) {
+      return { ok: false, status: 401, error: "Tu sesión pertenece a una cuenta que ya no existe. Vuelve a iniciar sesión." };
+    }
+    // Se refresca SOLO el rol. La sucursal NO: el login firma el registro del usuario, así que la del token ya es
+    // la de la base; sobrescribirla abriría la puerta a romper el alcance por sorpresa.
+    datos.rol_id = cuenta.rol_id;
+  }
+  return { ok: true, datos };
+}
+
 function requiereLogin(req, res, next) {
   const header = req.headers.authorization || "";
   const token = header.startsWith("Bearer ") ? header.slice(7) : null;
   if (!token) return res.status(401).json({ error: "No autenticado" });
-  try {
-    const datos = verificarToken(token);
-    // `iat` viene en segundos. Se compara con el corte redondeado hacia abajo al
-    // segundo para no rechazar por error un token emitido en el mismo segundo.
-    if (sesionesValidasDesdeMs && Number(datos.iat) * 1000 < Math.floor(sesionesValidasDesdeMs / 1000) * 1000) {
-      return res.status(401).json({
-        error: "Se restauró un respaldo del sistema. Vuelve a iniciar sesión.",
-      });
-    }
-    /**
-     * El token dura 12 horas, así que hasta aquí desactivar a una persona NO la
-     * sacaba del sistema: comprobado, su sesión seguía abriendo productos,
-     * ventas y clientes. Se corre a alguien enojado a las 9 de la mañana y
-     * hasta las 9 de la noche podía seguir entrando desde su casa.
-     *
-     * Se consulta el estado VIVO en cada petición. Es una búsqueda en un
-     * arreglo de unas decenas de usuarios que ya está en memoria: no se nota.
-     *
-     * Y de paso se refrescan `rol_id` y `sucursal_id` desde el DB. El token los
-     * lleva congelados, así que cambiarle el rol a alguien no surtía efecto
-     * hasta que volviera a entrar — y como los ids de rol se reciclan, podía
-     * despertar con los permisos de otro rol. Es el mismo defecto que ya se
-     * había visto al restaurar un respaldo.
-     */
-    if (revisarCuenta) {
-      const cuenta = revisarCuenta(datos.id);
-      if (!cuenta) {
-        return res.status(401).json({ error: "Tu cuenta ya no está activa. Habla con quien administra el sistema." });
-      }
-      // Se refresca SOLO el rol. La sucursal NO: el login firma el registro del
-      // usuario, así que la del token ya es la de la base — sobrescribirla no
-      // aportaría nada y sí abriría la puerta a romper el alcance por sorpresa.
-      datos.rol_id = cuenta.rol_id;
-    }
-    req.usuarioToken = datos;
-    next();
-  } catch {
-    return res.status(401).json({ error: "Sesión inválida o expirada" });
-  }
+  const sesion = revisarSesion(token);
+  if (!sesion.ok) return res.status(sesion.status).json({ error: sesion.error });
+  req.usuarioToken = sesion.datos;
+  return next();
 }
 
 /**
@@ -359,7 +366,7 @@ function mensajePorMotivoUbicacion(motivo) {
 module.exports = {
   hashearPassword, verificarPassword, firmarToken, verificarToken, requiereLogin, requierePermiso,
   requiereAlcanceGlobal, invalidarSesionesAnterioresA, sesionesValidasDesde,
-  configurarRevisionDeCuenta,
+  configurarRevisionDeCuenta, revisarSesion,
   alcanceSucursal, filtrarPorSucursal, dentroDeAlcance,
   sucursalDeEscritura, sucursalDelFormulario,
   distanciaMetros, RADIO_TOLERANCIA_METROS, validarUbicacionLogin, mensajePorMotivoUbicacion,
