@@ -124,16 +124,18 @@ test('una tienda nueva con la misma clave y clasificación no invalida; un art_i
 
 test('cambios de descripción o de existencias no invalidan, y repetir el lote no duplica historial', t => {
   const f = preparar(t);
-  recibir(f, 6, [art(1, 'G')], { existencias: [{ art_id: '1', existencia: '3' }] });
+  const saldo = () => f.sqlite.prepare("SELECT existencia_diezmilesimas e FROM sicar_existencias WHERE sucursal_id=6 AND art_id='1'").get()?.e;
+  recibir(f, 6, [art(1, 'G')], { existencias: [{ art_id: '1', existencia: '3.0000' }] });
+  assert.equal(saldo(), 30000, 'La existencia inicial se guardó');
   aprobar(f, 'G');
   recibir(f, 6, [{ ...art(1, 'G'), descripcion: 'NUEVA DESCRIPCIÓN' }]);
-  recibir(f, 6, [art(1, 'G')], { existencias: [{ art_id: '1', existencia: '7' }] });
+  recibir(f, 6, [art(1, 'G')], { existencias: [{ art_id: '1', existencia: '7.0000' }] });
+  assert.equal(saldo(), 70000, 'El cambio de existencia se guardó');
   recibir(f, 6, [], { existencias: [{ art_id: '1', existencia: null }] });
-  const existencia = f.sqlite.prepare("SELECT count(*) n FROM sicar_existencias WHERE sucursal_id=6 AND art_id='1'").get().n;
-  assert.equal(existencia, 0, 'El lote de existencias sí se aplicó');
+  assert.equal(saldo(), undefined, 'La existencia en blanco se borró');
   assert.equal(producto(f, 'G').revision_aprobacion, 1, 'Existencias y descripción no vencen la aprobación');
   assert.deepEqual(bitacora(f), []);
-  const cambio = armarLote(f, 6, [art(1, 'G', 'ACUSTICAS')], { existencias: [{ art_id: '1', existencia: '2' }] });
+  const cambio = armarLote(f, 6, [art(1, 'G', 'ACUSTICAS')], { existencias: [{ art_id: '1', existencia: '2.0000' }] });
   f.repo.aplicarLote(cambio);
   f.repo.aplicarLote(cambio);
   assert.equal(producto(f, 'G').revision_aprobacion, 2, 'El mismo lote reenviado no vuelve a subir la revisión');
