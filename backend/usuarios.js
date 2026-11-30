@@ -51,14 +51,54 @@ function usuariosQueChocanAlNormalizar(DB) {
 }
 
 /**
- * Número para una cuenta nueva. NUNCA reutiliza el de una cuenta borrada: antes era "el más alto + 1", y al borrar
- * la cuenta más reciente la siguiente heredaba su número —y con él la sesión abierta de la borrada y su rastro en
- * ventas y bitácoras—. `DB.admin.ultimo_usuario_id` recuerda el más alto que se ha dado; viaja con el DB.
+ * Control de cuentas (`DB.admin.control_cuentas`), en un solo objeto que la restauración conserva VIVO:
+ * - `ultimo_id`: el número más alto que se ha dado. Una cuenta nueva NUNCA reutiliza el de una borrada: antes era
+ *   "el más alto + 1", y al borrar la más reciente la siguiente heredaba su número —y con él la sesión abierta de
+ *   la borrada y su rastro en ventas y bitácoras—.
+ * - `ids_previos_hasta`: el número más alto que existía cuando se puso este control. Solo esas cuentas pueden traer
+ *   una sesión sin fecha de alta (emitida antes del cambio); ver revisarSesion en auth.js.
+ * - `generacion_sesiones`: sube con cada restauración; una sesión de otra generación ya no vale.
  */
+const idNumerico = (id) => (typeof id === "string" && /^[1-9]\d*$/.test(id) ? Number(id) : id);
+const maximoId = (DB) => Math.max(0, ...DB.admin.usuarios.map((u) => (Number.isSafeInteger(u.id) ? u.id : 0)));
+
+/** Lo corre el arranque y la restauración, antes de cualquier operación. Devuelve true si cambió algo (guardar). */
+function prepararControlCuentas(DB) {
+  const antes = JSON.stringify([DB.admin.control_cuentas, DB.admin.usuarios.map((u) => u.id)]);
+  // Un número guardado como texto ("40") no coincide con ninguna sesión: se normaliza si no choca con otra cuenta.
+  const numeros = new Set(DB.admin.usuarios.filter((u) => Number.isSafeInteger(u.id)).map((u) => u.id));
+  for (const u of DB.admin.usuarios) {
+    const n = idNumerico(u.id);
+    if (n === u.id) continue;
+    if (Number.isSafeInteger(n) && !numeros.has(n)) {
+      u.id = n;
+      numeros.add(n);
+    } else {
+      console.error(`[cuentas] La cuenta "${u.usuario}" tiene un número inválido o repetido (${u.id}); no podrá entrar.`);
+    }
+  }
+  const c = DB.admin.control_cuentas && typeof DB.admin.control_cuentas === "object" ? DB.admin.control_cuentas : {};
+  const maximo = maximoId(DB);
+  const entero = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : null);
+  DB.admin.control_cuentas = {
+    ultimo_id: Math.max(entero(c.ultimo_id) ?? 0, maximo),
+    ids_previos_hasta: entero(c.ids_previos_hasta) ?? maximo,
+    generacion_sesiones: entero(c.generacion_sesiones) ?? 0,
+  };
+  return antes !== JSON.stringify([DB.admin.control_cuentas, DB.admin.usuarios.map((u) => u.id)]);
+}
+
+function anotarMaximo(DB) {
+  if (!DB.admin.control_cuentas) prepararControlCuentas(DB);
+  const c = DB.admin.control_cuentas;
+  c.ultimo_id = Math.max(Number.isSafeInteger(c.ultimo_id) ? c.ultimo_id : 0, maximoId(DB));
+  return c;
+}
+
 function siguienteIdUsuario(DB) {
-  const ultimo = Math.max(0, Number(DB.admin.ultimo_usuario_id) || 0, ...DB.admin.usuarios.map((u) => Number(u.id) || 0));
-  DB.admin.ultimo_usuario_id = ultimo + 1;
-  return ultimo + 1;
+  const c = anotarMaximo(DB);
+  c.ultimo_id += 1;
+  return c.ultimo_id;
 }
 
 function listarUsuarios(DB) {
@@ -229,6 +269,7 @@ function esAccionSobreSiMismo(idObjetivo, idSolicitante) {
 function eliminarUsuario(DB, id) {
   const idx = DB.admin.usuarios.findIndex((u) => u.id === Number(id));
   if (idx === -1) throw new Error("Usuario no encontrado");
+  anotarMaximo(DB); // el número de la cuenta borrada queda apartado para siempre
   DB.admin.usuarios.splice(idx, 1);
   return { ok: true };
 }
@@ -247,6 +288,6 @@ async function iniciarSesion(DB, usuario, password) {
 
 module.exports = {
   validarVendedorId,
-  listarUsuarios, crearUsuario, actualizarUsuario, eliminarUsuario,
+  listarUsuarios, crearUsuario, actualizarUsuario, eliminarUsuario, prepararControlCuentas,
   esAccionSobreSiMismo, iniciarSesion, normalizarUsuario, usuariosQueChocanAlNormalizar,
 };

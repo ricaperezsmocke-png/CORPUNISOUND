@@ -72,7 +72,7 @@ const { validarSistemaDePermisos } = require("./validarPermisos");
 const {
   requiereLogin, requierePermiso, requiereAlcanceGlobal, firmarToken, revisarSesion, alcanceSucursal, dentroDeAlcance,
   sucursalDeEscritura, sucursalDelFormulario, validarUbicacionLogin, mensajePorMotivoUbicacion, invalidarSesionesAnterioresA,
-  configurarRevisionDeCuenta,
+  configurarRevisionDeCuenta, configurarControlDeSesiones,
 } = require("./auth");
 const { consultarModulo, tablasConsultables } = require("./consultarModulo");
 const { listarRoles, obtenerRol, permisosDeRol, crearRol, actualizarRol, eliminarRol, clonarRol, sembrarRolesIniciales, reconciliarRoles } = require("./roles");
@@ -387,6 +387,10 @@ if (estadoGuardado) {
   console.log("✅ Datos restaurados desde almacenamiento persistente");
 }
 
+// Control de cuentas ANTES de aceptar cualquier petición: números de cuenta que nunca se reciclan y corte de
+// sesiones guardado en el DB (ver prepararControlCuentas en usuarios.js y revisarSesion en auth.js).
+if (require("./usuarios").prepararControlCuentas(DB)) guardar(DB);
+
 // Una base anterior a Radar no trae este módulo; una copia intermedia puede
 // traer arreglos sin contadores o registros anteriores con campos faltantes.
 // Se preserva lo existente y solo se completan valores defensivos.
@@ -669,6 +673,7 @@ const resolverPermisosDeRol = (rolId) => permisosDeRol(DB, rolId);
 
 // Desactivar o borrar una cuenta corta su sesión en la siguiente petición, en
 // vez de dejarla viva hasta 12 h. Ver requiereLogin en auth.js.
+configurarControlDeSesiones(() => DB.admin.control_cuentas);
 configurarRevisionDeCuenta((usuarioId) => {
   const cuenta = (DB.admin.usuarios || []).find((u) => u.id === Number(usuarioId));
   if (!cuenta || cuenta.activo === false) return null;

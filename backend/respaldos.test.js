@@ -991,6 +991,23 @@ test("restaurar CONSERVA la conexión viva de Google Drive y de Mercado Libre", 
   );
 });
 
+test("restaurar CONSERVA el control de cuentas vivo: ni el contador de números ni el corte de sesiones retroceden", async () => {
+  // Una foto vieja trae un contador menor: sin esto, la siguiente cuenta podía recibir el número de una borrada
+  // después de la foto, y un corte de sesiones viejo volvía a abrir sesiones que ya se habían cerrado.
+  const { DB, drive, copia } = await conRespaldoListo();
+  DB.admin.control_cuentas = { ultimo_id: 90, ids_previos_hasta: 4, generacion_sesiones: 7 };
+
+  await restaurar(DB, drive, {
+    copiaId: copia.id, llave: LLAVE, clave: ENV_OK.CLAVE_RESTAURACION,
+    confirmacion: PALABRA_CONFIRMACION,
+    usuario: { nombre: "Victor" }, permisos: PERMISOS_GLOBALES, env: ENV_OK,
+  });
+
+  assert.equal(DB.admin.control_cuentas.ultimo_id, 90);
+  assert.equal(DB.admin.control_cuentas.ids_previos_hasta, 4);
+  assert.ok(DB.admin.control_cuentas.generacion_sesiones >= 7, "El corte de sesiones nunca retrocede");
+});
+
 test("si NO hay conexión viva, restaurar sí recupera la del respaldo (servidor nuevo)", async () => {
   // El otro lado de la moneda: levantar el sistema desde cero en un servidor
   // limpio SÍ debe recuperar la conexión que venga en la foto.

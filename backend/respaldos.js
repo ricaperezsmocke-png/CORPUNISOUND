@@ -88,7 +88,9 @@ const COLECCIONES_RESPALDADAS = [
  * se vuelve inalcanzable, porque leerRespaldo necesita Drive. El peor efecto
  * colateral imaginable justo para esta operación.
  */
-const CREDENCIALES_A_CONSERVAR = { drive: "cuenta", ml: "cuenta" };
+// `admin.control_cuentas` no es credencial pero sigue la misma regla: el contador de números de cuenta y el corte de
+// sesiones NUNCA retroceden con una foto vieja (ver prepararControlCuentas en usuarios.js).
+const CREDENCIALES_A_CONSERVAR = { drive: "cuenta", ml: "cuenta", admin: "control_cuentas" };
 
 /** Sin respaldo en este tiempo, la pantalla se pone roja. Dos horas y no una:
  *  el ciclo es de una hora y un reintento no debe pintar alarma. */

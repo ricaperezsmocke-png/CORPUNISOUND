@@ -12,8 +12,9 @@ process.env.JWT_SECRET = process.env.JWT_SECRET || "secreto-de-pruebas-cuenta-ex
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const jwt = require("jsonwebtoken");
-const { firmarToken, requiereLogin, configurarRevisionDeCuenta, revisarSesion } = require("./auth");
-const { crearUsuario, eliminarUsuario } = require("./usuarios");
+const { firmarToken, requiereLogin, configurarRevisionDeCuenta, configurarControlDeSesiones, revisarSesion } = require("./auth");
+const { crearUsuario, eliminarUsuario, prepararControlCuentas } = require("./usuarios");
+const { reconciliarTrasRestaurar } = require("./reconciliarRestauracion");
 const { sembrarRolesIniciales } = require("./roles");
 
 function nuevoDB() {
@@ -21,8 +22,10 @@ function nuevoDB() {
   sembrarRolesIniciales(DB);
   return DB;
 }
-// La misma revisión que instala server.js: cuenta viva por id.
+// La misma revisión que instala server.js: cuenta viva por id, y el control de cuentas del DB.
 function instalarRevision(DB) {
+  prepararControlCuentas(DB);
+  configurarControlDeSesiones(() => DB.admin.control_cuentas);
   configurarRevisionDeCuenta((id) => {
     const cuenta = DB.admin.usuarios.find((u) => u.id === Number(id));
     if (!cuenta || cuenta.activo === false) return null;
@@ -104,4 +107,64 @@ test("revisarSesion aplica las mismas reglas fuera de requiereLogin", () => {
   assert.equal(revisarSesion(token).ok, false);
   assert.equal(revisarSesion("basura").ok, false);
   assert.equal(revisarSesion(null).ok, false);
+});
+
+test("base existente sin contador: borrar primero la cuenta más alta y crear otra NO recicla el número", async () => {
+  const DB = nuevoDB();
+  DB.admin.usuarios.push({ id: 1, usuario: "victor", rol_id: 1, activo: true },
+    { id: 2, usuario: "gerente", rol_id: 1, activo: true, creado_en: "2026-11-01T10:00:00.000Z" });
+  instalarRevision(DB); // el arranque prepara el control antes de cualquier operación
+  const tokenViejo = firmarToken(DB.admin.usuarios[1]);
+  eliminarUsuario(DB, 2);
+  const nueva = await crearUsuario(DB, datosAlta("nueva", 1));
+  assert.equal(nueva.id, 3);
+  assert.equal(pasar(tokenViejo).siguio, false);
+});
+
+test("eliminar una cuenta deja anotado su número aunque el arranque no haya preparado el control", async () => {
+  const DB = nuevoDB();
+  DB.admin.usuarios.push({ id: 1, usuario: "victor", activo: true }, { id: 2, usuario: "gerente", activo: true });
+  eliminarUsuario(DB, 2);
+  assert.equal((await crearUsuario(DB, datosAlta("nueva"))).id, 3);
+});
+
+test("sesión anterior al cambio de una cuenta cuyo número es más nuevo que el control: se rechaza", () => {
+  const DB = nuevoDB();
+  DB.admin.usuarios.push({ id: 1, usuario: "victor", rol_id: 1, activo: true });
+  instalarRevision(DB); // ids_previos_hasta = 1
+  // Una cuenta 2 se borró ANTES de publicar y su número se reutilizó (o llega por una restauración).
+  DB.admin.usuarios.push({ id: 2, usuario: "otra", rol_id: 1, activo: true, creado_en: "2026-11-30T09:00:00.000Z" });
+  const legado = (id) => jwt.sign({ id, nombre: "x", rol_id: 1, sucursal_id: 1 }, process.env.JWT_SECRET, { expiresIn: "12h" });
+  assert.equal(pasar(legado(2)).siguio, false, "Sin fecha de alta y con número nuevo: no se puede saber de quién es");
+  assert.equal(pasar(legado(1)).siguio, true, "Las cuentas que ya existían conservan su sesión hasta que venza");
+});
+
+test("el corte de sesiones vive en el DB: sube con cada restauración y no depende del segundo ni de reiniciar", () => {
+  const DB = nuevoDB();
+  DB.admin.usuarios.push({ id: 1, usuario: "victor", rol_id: 1, activo: true });
+  instalarRevision(DB);
+  const antes = firmarToken(DB.admin.usuarios[0]);
+  assert.equal(pasar(antes).siguio, true);
+  const generacion = DB.admin.control_cuentas.generacion_sesiones;
+  reconciliarTrasRestaurar(DB);
+  assert.equal(DB.admin.control_cuentas.generacion_sesiones, generacion + 1);
+  const r = pasar(antes);
+  assert.equal(r.siguio, false, "Una sesión del mismo segundo que la restauración tampoco pasa");
+  assert.equal(r.status, 401);
+  // "Reiniciar": el corte se lee del DB guardado, no de memoria.
+  const recargado = JSON.parse(JSON.stringify(DB));
+  configurarControlDeSesiones(() => recargado.admin.control_cuentas);
+  assert.equal(pasar(antes).siguio, false);
+  configurarControlDeSesiones(() => DB.admin.control_cuentas);
+  assert.equal(pasar(firmarToken(DB.admin.usuarios[0])).siguio, true, "Entrando de nuevo, la sesión vale");
+});
+
+test("cuentas con número guardado como texto se normalizan al arrancar si no chocan con otra", () => {
+  const DB = nuevoDB();
+  DB.admin.usuarios.push({ id: "40", usuario: "texto", rol_id: 1, activo: true }, { id: 3, usuario: "tres", activo: true },
+    { id: "3", usuario: "choca", activo: true });
+  prepararControlCuentas(DB);
+  assert.equal(DB.admin.usuarios[0].id, 40);
+  assert.equal(DB.admin.usuarios[2].id, "3", "Si chocara con otra cuenta no se toca: sigue sin poder entrar");
+  assert.equal(DB.admin.control_cuentas.ultimo_id, 40);
 });

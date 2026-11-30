@@ -37,10 +37,11 @@ async function verificarPassword(passwordPlano, hash) {
 
 // La sesión lleva la fecha de alta de la cuenta: el id solo no basta para saber que sigue siendo la MISMA cuenta
 // (antes de 2026-11-30 los ids se reciclaban). Las cuentas históricas sin fecha firman null.
+// También lleva la generación de sesiones vigente: una restauración la sube y deja fuera a todas las anteriores.
 function firmarToken(usuario) {
   return jwt.sign(
     { id: usuario.id, nombre: usuario.nombre, rol_id: usuario.rol_id, sucursal_id: usuario.sucursal_id,
-      cuenta_creada_en: usuario.creado_en ?? null },
+      cuenta_creada_en: usuario.creado_en ?? null, gen: generacionVigente() },
     JWT_SECRET,
     { expiresIn: EXPIRA_EN }
   );
@@ -86,6 +87,18 @@ let revisarCuenta = null;
 function configurarRevisionDeCuenta(fn) { revisarCuenta = fn; }
 
 /**
+ * Control de cuentas del DB (ver prepararControlCuentas en usuarios.js). Lo inyecta server.js. Vive en el DB y no
+ * en memoria: un reinicio con JWT_SECRET fijo ya no revive las sesiones que una restauración cortó, y la
+ * restauración lo conserva vivo, así que una foto vieja tampoco lo hace retroceder.
+ */
+let leerControl = () => null;
+function configurarControlDeSesiones(fn) { leerControl = fn; }
+function generacionVigente() {
+  const g = leerControl()?.generacion_sesiones;
+  return Number.isSafeInteger(g) && g >= 0 ? g : 0;
+}
+
+/**
  * Revisa una sesión completa: firma, corte por restauración, cuenta viva y activa, y que sea la MISMA cuenta.
  * La usan `requiereLogin` y cualquier ruta que lea el token por su cuenta: nadie debe confiar en la firma sola.
  * Devuelve { ok: true, datos } con el rol refrescado desde la cuenta viva, o { ok: false, status, error }.
@@ -109,12 +122,20 @@ function revisarSesion(token) {
    * búsqueda en un arreglo de unas decenas de usuarios en memoria. Y se refresca el `rol_id`: el token lo lleva
    * congelado y los ids de rol se reciclan, así que podía despertar con los permisos de otro rol.
    */
+  // Sesión de otra generación: hubo una restauración después de que se emitió. Comparación exacta, sin segundos.
+  if ((Object.hasOwn(datos, "gen") ? datos.gen : 0) !== generacionVigente()) {
+    return { ok: false, status: 401, error: "Se restauró un respaldo del sistema. Vuelve a iniciar sesión." };
+  }
   if (revisarCuenta) {
     const cuenta = revisarCuenta(datos.id);
     if (!cuenta) return { ok: false, status: 401, error: "Tu cuenta ya no está activa. Habla con quien administra el sistema." };
-    // Misma cuenta, no solo mismo número. Un token emitido antes de este cambio no trae el dato: vale hasta
-    // vencer (12 h) porque desde el cambio los números de cuenta ya no se reutilizan.
-    if (Object.hasOwn(datos, "cuenta_creada_en") && (cuenta.creado_en ?? null) !== datos.cuenta_creada_en) {
+    // Misma cuenta, no solo mismo número. Un token emitido antes de este cambio no trae el dato: vale hasta vencer
+    // (12 h) SOLO para cuentas que ya existían cuando se puso el control; un número más nuevo pudo ser de una cuenta
+    // borrada antes del cambio, y sin fecha no hay forma de saber de quién es la sesión.
+    const otraCuenta = Object.hasOwn(datos, "cuenta_creada_en")
+      ? (cuenta.creado_en ?? null) !== datos.cuenta_creada_en
+      : !(Number(datos.id) <= (leerControl()?.ids_previos_hasta ?? 0));
+    if (otraCuenta) {
       return { ok: false, status: 401, error: "Tu sesión pertenece a una cuenta que ya no existe. Vuelve a iniciar sesión." };
     }
     // Se refresca SOLO el rol. La sucursal NO: el login firma el registro del usuario, así que la del token ya es
@@ -366,7 +387,7 @@ function mensajePorMotivoUbicacion(motivo) {
 module.exports = {
   hashearPassword, verificarPassword, firmarToken, verificarToken, requiereLogin, requierePermiso,
   requiereAlcanceGlobal, invalidarSesionesAnterioresA, sesionesValidasDesde,
-  configurarRevisionDeCuenta, revisarSesion,
+  configurarRevisionDeCuenta, configurarControlDeSesiones, revisarSesion,
   alcanceSucursal, filtrarPorSucursal, dentroDeAlcance,
   sucursalDeEscritura, sucursalDelFormulario,
   distanciaMetros, RADIO_TOLERANCIA_METROS, validarUbicacionLogin, mensajePorMotivoUbicacion,
