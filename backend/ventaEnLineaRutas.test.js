@@ -31,6 +31,9 @@ before(async () => {
   sqlite.prepare("DELETE FROM venta_web_config WHERE clave IN ('cuenta_autorizadora','cuenta_autorizadora_error')").run();
   sqlite.prepare("INSERT INTO venta_web_config VALUES ('cuenta_autorizadora', ?)").run(JSON.stringify({ id: 801, login: 'victor',
     creado_en: '2026-11-01T00:00:00.000Z', cuenta_historica: false }));
+  // Victor apuntó a la administradora para capturar precio (opción A, 2026-11-30); al gerente no.
+  sqlite.prepare("INSERT OR REPLACE INTO venta_web_config VALUES ('capturistas_precio', ?)").run(JSON.stringify({ version: 1,
+    cuentas: [{ id: 803, login: 'administradora', nombre: 'administradora', creado_en: '2026-11-01T00:00:00.000Z' }] }));
   sqlite.exec(`INSERT OR IGNORE INTO sicar_tiendas(sucursal_id, ultima_recepcion) VALUES (1, '2026-11-29T12:00:00Z'), (6, '2026-11-29T12:00:00Z');
     INSERT INTO sicar_articulos VALUES (6,'1','G1','GUITARRA UNO','ELECTRICAS','GUITARRAS','hoy'),
       (6,'2','G2','GUITARRA DOS','ELECTRICAS','GUITARRAS','hoy'), (1,'3','G1','GUITARRA UNO','ELECTRICAS','GUITARRAS','hoy'),
@@ -110,6 +113,40 @@ test('abuso: cajera sin capturar_precio_web no pone precio; precios inválidos d
   }
   assert.equal(contar('venta_web_precios'), 0);
   assert.equal((await pedir('/api/venta-en-linea/precio', T.administradora, '{malformado', 'PUT')).status, 400);
+});
+
+test('abuso: un Administrador con capturar_precio_web que Victor no apuntó recibe 403 y no se guarda nada', async () => {
+  const antes = contar('venta_web_precios');
+  const r = await pedir('/api/venta-en-linea/precio', T.gerente, { clave: 'G1', precio_centavos: 100, version_esperada: 0 }, 'PUT');
+  assert.equal(r.status, 403);
+  assert.equal(r.datos.codigo, 'SOLO_CAPTURISTAS_PRECIO');
+  assert.equal(contar('venta_web_precios'), antes);
+  const c = await pedir('/api/venta-en-linea/catalogo', T.gerente);
+  assert.equal(c.datos.capacidades.puede_capturar_precio, false, 'La pantalla no le ofrece capturar');
+});
+
+test('lista de capturistas: solo Victor la ve y la cambia; apuntar y quitar abre y cierra el precio al momento', async () => {
+  for (const t of [T.gerente, T.administradora, T.cajera]) {
+    assert.equal((await pedir('/api/venta-en-linea/capturistas', t)).status, 403);
+    assert.equal((await pedir('/api/venta-en-linea/capturistas/agregar', t, { usuario_id: 802, version_esperada: 1 })).status, 403);
+  }
+  const l = await pedir('/api/venta-en-linea/capturistas', T.victor);
+  assert.equal(l.status, 200);
+  assert.deepEqual(l.datos.cuentas.map(c => [c.login, c.vigente]), [['administradora', true]]);
+  assert.ok(!l.datos.disponibles.some(c => c.login === 'victor' || c.login === 'administradora'));
+  const a = await pedir('/api/venta-en-linea/capturistas/agregar', T.victor, { usuario_id: '802', version_esperada: 1 });
+  assert.equal(a.status, 200);
+  const precio = { clave: 'P/1', precio_centavos: 300, version_esperada: 0 };
+  assert.equal((await pedir('/api/venta-en-linea/precio', T.gerente, precio, 'PUT')).status, 200);
+  assert.equal((await pedir('/api/venta-en-linea/capturistas/quitar', T.victor, { usuario_id: 802, version_esperada: 1 })).status, 409);
+  assert.equal((await pedir('/api/venta-en-linea/capturistas/quitar', T.victor, { usuario_id: 802, version_esperada: 2 })).status, 200);
+  assert.equal((await pedir('/api/venta-en-linea/precio', T.gerente, { ...precio, version_esperada: 1 }, 'PUT')).status, 403);
+  const h = await pedir('/api/venta-en-linea/historial', T.victor);
+  const acciones = h.datos.filas.map(f => [f.accion, f.actor_login]);
+  assert.ok(acciones.some(([x, y]) => x === 'agregar_capturista_precio' && y === 'victor'));
+  assert.ok(acciones.some(([x, y]) => x === 'quitar_capturista_precio' && y === 'victor'));
+  sqlite.prepare("DELETE FROM venta_web_precios WHERE clave = 'P/1'").run();
+  sqlite.prepare("DELETE FROM venta_web_bitacora WHERE clave = 'P/1' OR accion LIKE '%capturista%'").run();
 });
 
 test('flujo de Victor: previsualizar, autorizar grupo, precio de la administradora y historial con su autor real', async () => {

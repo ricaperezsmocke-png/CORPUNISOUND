@@ -101,6 +101,8 @@ export const ACCIONES_HISTORIAL = {
   precio_web: "Cambió el precio web",
   invalidar_por_cambio_sicar: "Venció por un cambio en SICAR",
   vincular_cuenta_autorizadora: "Vinculó la cuenta autorizadora",
+  agregar_capturista_precio: "Dio captura de precio web a",
+  quitar_capturista_precio: "Quitó la captura de precio web a",
 };
 
 const MOTIVOS = {
@@ -117,5 +119,8 @@ export function resumenHistorial(fila) {
     return `${accion}: ${antes == null ? "sin precio" : centavosATexto(antes)} → ${centavosATexto(despues)}`;
   }
   if (fila.accion === "autorizar_grupo") return `${accion} (${fila.despues?.miembros?.length ?? 0} productos)`;
+  if (fila.accion === "agregar_capturista_precio" || fila.accion === "quitar_capturista_precio") {
+    return `${accion} ${fila.despues?.nombre ?? "?"} (${fila.despues?.login ?? "?"})`;
+  }
   return accion;
 }

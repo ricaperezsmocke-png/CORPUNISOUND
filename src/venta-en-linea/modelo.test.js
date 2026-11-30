@@ -68,6 +68,10 @@ test("el historial resume precios y grupos", () => {
     "Cambió el precio web: sin precio → $6,500.00");
   assert.equal(resumenHistorial({ accion: "autorizar_grupo", despues: { miembros: [1, 2] } }), "Autorizó un grupo (2 productos)");
   assert.equal(resumenHistorial({ accion: "otra_cosa" }), "otra_cosa");
+  assert.equal(resumenHistorial({ accion: "agregar_capturista_precio", despues: { nombre: "Laura", login: "laura" } }),
+    "Dio captura de precio web a Laura (laura)");
+  assert.equal(resumenHistorial({ accion: "quitar_capturista_precio", despues: { nombre: "Laura", login: "laura" } }),
+    "Quitó la captura de precio web a Laura (laura)");
 });
 
 test("el motivo del historial se lee en palabras, con acentos", async () => {

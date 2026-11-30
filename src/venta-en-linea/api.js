@@ -35,6 +35,9 @@ export const ventaEnLinea = {
   excluirProducto: (clave, revision) => pedir("/productos/excluir", { metodo: "POST", cuerpo: { clave, revision_esperada: revision } }),
   revocarProducto: (clave, revision) => pedir("/productos/revocar", { metodo: "POST", cuerpo: { clave, revision_esperada: revision } }),
   aprobarNuevos: (productos) => pedir("/nuevos/aprobar", { metodo: "POST", cuerpo: { productos } }),
+  capturistas: () => pedir("/capturistas"),
+  agregarCapturista: (id, version) => pedir("/capturistas/agregar", { metodo: "POST", cuerpo: { usuario_id: id, version_esperada: version } }),
+  quitarCapturista: (id, version) => pedir("/capturistas/quitar", { metodo: "POST", cuerpo: { usuario_id: id, version_esperada: version } }),
   guardarPrecio: (clave, centavos, version) => pedir("/precio",
     { metodo: "PUT", cuerpo: { clave, precio_centavos: centavos, version_esperada: version } }),
 };

@@ -2,9 +2,11 @@ const { consultarCatalogo, arbolGrupos } = require('./catalogo');
 const az = require('./autorizaciones');
 const { guardarPrecio } = require('./precios');
 const { exigirAutorizador, estadoAutorizador, PERMISOS_VENTA_WEB: P } = require('./seguridad');
+const cap = require('./capturistas');
 
 // Rutas de venta en línea (Entrega 1, Tareas 8 y 9). Todo exige sesión y ver_venta_en_linea; el precio, además,
-// capturar_precio_web; autorizar, además, autorizar_venta_en_linea Y ser la cuenta de Victor (guard de identidad).
+// capturar_precio_web Y ser Victor o una cuenta que él apuntó; autorizar, además, autorizar_venta_en_linea Y ser la cuenta
+// de Victor (guard de identidad).
 // CEDIS es fijo: sucursal_id/caja_id que agrega apiFetch se ignoran. El actor sale siempre de la cuenta viva.
 const HISTORIAL_MAX = 100;
 
@@ -12,7 +14,6 @@ function registrarRutasVentaEnLinea(app, { sqlite, DB, requiereLogin, requierePe
   ahora = () => new Date() }) {
   const permisos = req => resolverPermisos(req.usuarioToken.rol_id) || [];
   const con = (...claves) => [requiereLogin, ...claves.map(c => requierePermiso(c, resolverPermisos))];
-  const cuentaViva = req => (DB().admin?.usuarios || []).find(u => u.id === Number(req.usuarioToken.id));
 
   const ejecutar = fn => (req, res) => {
     res.set('Cache-Control', 'no-store');
@@ -44,7 +45,7 @@ function registrarRutasVentaEnLinea(app, { sqlite, DB, requiereLogin, requierePe
     const autorizador = estadoAutorizador(sqlite, DB());
     const esVictor = autorizador.disponible && autorizador.cuenta.id === Number(req.usuarioToken.id);
     return {
-      puede_capturar_precio: lista.includes(P.precio),
+      puede_capturar_precio: lista.includes(P.precio) && !!cap.capturistaDePrecio(sqlite, DB(), req.usuarioToken),
       puede_autorizar: lista.includes(P.autorizar) && esVictor,
       autorizacion_disponible: autorizador.disponible,
       motivo_autorizacion: autorizador.disponible ? null : autorizador.motivo,
@@ -89,14 +90,27 @@ function registrarRutasVentaEnLinea(app, { sqlite, DB, requiereLogin, requierePe
   app.post('/api/venta-en-linea/nuevos/aprobar', ...con(P.ver, P.autorizar), ejecutar(req =>
     az.aprobarNuevos(sqlite, victor(req), { productos: cuerpo(req).productos }, ahora().toISOString())));
 
-  // El precio no depende de que la cuenta de Victor esté disponible: lo captura quien tenga su permiso.
+  // Precio: permiso Y estar en la lista de Victor (o ser él). Si la cuenta de Victor no está disponible, la lista sigue valiendo.
   app.put('/api/venta-en-linea/precio', ...con(P.ver, P.precio), ejecutar(req => {
-    const u = cuentaViva(req);
-    if (!u) throw new az.ErrorVentaWeb(401, 'SIN_SESION', 'Vuelve a iniciar sesión.');
+    const actor = cap.capturistaDePrecio(sqlite, DB(), req.usuarioToken);
+    if (!actor) throw new az.ErrorVentaWeb(403, 'SOLO_CAPTURISTAS_PRECIO', 'Solo Victor y las cuentas que él apuntó capturan precio web.');
     const b = cuerpo(req);
-    return guardarPrecio(sqlite, { id: u.id, login: u.usuario, nombre: u.nombre },
+    return guardarPrecio(sqlite, actor,
       { clave: b.clave, precio_centavos: b.precio_centavos, version_esperada: b.version_esperada }, ahora().toISOString());
   }));
+
+  // Lista de quién captura precio: solo la cuenta de Victor la ve y la cambia.
+  app.get('/api/venta-en-linea/capturistas', ...con(P.ver, P.autorizar), ejecutar(req => {
+    victor(req);
+    return { ...cap.leerCapturistas(sqlite, DB()), disponibles: cap.cuentasParaApuntar(sqlite, DB()) };
+  }));
+  for (const [ruta, comando] of [['agregar', cap.agregarCapturista], ['quitar', cap.quitarCapturista]]) {
+    app.post(`/api/venta-en-linea/capturistas/${ruta}`, ...con(P.ver, P.autorizar), ejecutar(req => {
+      const actor = victor(req);
+      const b = cuerpo(req);
+      return comando(sqlite, DB(), actor, { usuario_id: b.usuario_id, version_esperada: b.version_esperada }, ahora().toISOString());
+    }));
+  }
 }
 
 // Solo campos de una lista permitida. Sentry pega a los errores propiedades enumerables con variables locales
