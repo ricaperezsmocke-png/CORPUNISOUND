@@ -1065,7 +1065,16 @@ test("contarEscritura suelta la escritura cuando el manejador responde, no cuand
   await assert.rejects(mantenimiento.esperarSinEscrituras(30), /No se restauró nada/);
   res.end(); // el manejador terminó de escribir y respondió
   await mantenimiento.esperarSinEscrituras(30);
-  res.end(); // responder dos veces no descuenta de más
+  // Responder dos veces no descuenta de más: con otra escritura viva, la espera debe seguir bloqueada.
+  const otra = Object.assign(new EventEmitter(), { end() { return this; } });
+  const primera = Object.assign(new EventEmitter(), { end() { return this; } });
+  mantenimiento.contarEscritura({ method: "PUT", path: "/api/usuarios/4" }, otra, () => {});
+  mantenimiento.contarEscritura({ method: "PUT", path: "/api/usuarios/5" }, primera, () => {});
+  primera.end();
+  primera.end();
+  await assert.rejects(mantenimiento.esperarSinEscrituras(30), /No se restauró nada/, "La otra escritura sigue viva");
+  otra.end();
+  await mantenimiento.esperarSinEscrituras(30);
   for (const path of ["/api/respaldos/1/restaurar", "/API/RESPALDOS/1/RESTAURAR/"]) {
     mantenimiento.contarEscritura({ method: "POST", path }, Object.assign(new EventEmitter(), { end() {} }), () => {});
     await mantenimiento.esperarSinEscrituras(30); // la restauración nunca se cuenta a sí misma
