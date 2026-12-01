@@ -40,7 +40,10 @@ function agregar(lote, elemento) {
   // La fila nunca es null (su existencia sí puede serlo: artículo que dejó de ser vigente).
   if (elemento.existencia) (lote.existencias ??= []).push(elemento.existencia);
   // Aviso de vida (venta en línea E2): solo el último elemento de una vuelta completa de existencias lo trae.
-  if (elemento.aviso_vida) lote.existencias_comparadas_en = elemento.aviso_vida;
+  if (elemento.aviso_vida) {
+    lote.existencias_comparadas_en = elemento.aviso_vida.en;
+    lote.existencias_omitidas = elemento.aviso_vida.omitidas;
+  }
   if (elemento.corte) (lote.cortes ??= []).push(elemento.corte);
   // Va en el mismo lote que la tumba excluida de su venta: el servidor la acepta solo así. elementos() solo la produce
   // con el interruptor mostrador === true.
@@ -413,7 +416,10 @@ async function ejecutar(archivo, config, deps) {
         }
       }
       // Vuelta completa leída: este es el instante del aviso de vida (solo con el interruptor; un servidor viejo lo rechaza).
-      const aviso = config.aviso_de_vida === true ? new Date(reloj()).toISOString() : null;
+      // Lleva las que no se supo leer (el servidor conserva su valor viejo); con más de 500 no hay aviso: falla cerrando.
+      const listaOmitidas = [...omitidas].sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : 1));
+      const aviso = config.aviso_de_vida === true && listaOmitidas.length <= 500
+        ? { en: new Date(reloj()).toISOString(), omitidas: listaOmitidas } : null;
       const confirmadas = estado.existencias;
       const items = [...actuales].filter(([art_id, valor]) => completa || confirmadas[art_id] !== valor)
         .map(([art_id, existencia]) => ({ art_id, existencia }));

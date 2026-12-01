@@ -71,3 +71,33 @@ test('cada tienda guarda su propio aviso', t => {
   assert.equal(leerAvisoVida(sqlite, 6).comparadas_en, '2026-12-01T16:00:00.000Z');
   assert.equal(leerAvisoVida(sqlite, 1).comparadas_en, '2026-12-01T15:00:00.000Z');
 });
+
+test('omitidas: viajan con el aviso, se reemplazan en cada aviso y se leen como lista', t => {
+  const { sqlite, repo } = prepararDB(t);
+  const lote = sobre('1', { existencias_comparadas_en: '2026-12-01T16:00:00.000Z', existencias_omitidas: ['7', '9007199254740993'] });
+  assert.deepEqual(validarLoteSicar(lote), lote);
+  aplicar(repo, lote);
+  assert.deepEqual(leerAvisoVida(sqlite, 6).omitidas, ['7', '9007199254740993']);
+  aplicar(repo, sobre('2', { existencias_comparadas_en: '2026-12-01T16:05:00.000Z', existencias_omitidas: [] }));
+  assert.deepEqual(leerAvisoVida(sqlite, 6).omitidas, []);
+});
+
+test('omitidas: sin aviso, repetidas, no texto o mas de 500 se rechazan', () => {
+  const casos = [
+    [{ existencias_omitidas: ['7'] }, 'DATOS_INVALIDOS'],
+    [{ existencias_comparadas_en: '2026-12-01T16:00:00.000Z', existencias_omitidas: ['7', '7'] }, 'ID_DUPLICADO'],
+    [{ existencias_comparadas_en: '2026-12-01T16:00:00.000Z', existencias_omitidas: [7] }, 'ID_INVALIDO'],
+    [{ existencias_comparadas_en: '2026-12-01T16:00:00.000Z',
+      existencias_omitidas: Array.from({ length: 501 }, (_, i) => String(i + 1)) }, 'LIMITE_ENTIDADES'],
+  ];
+  for (const [extra, codigo] of casos) {
+    assert.throws(() => validarLoteSicar(sobre('1', extra)), e => e.codigo === codigo, codigo);
+  }
+});
+
+test('omitidas: un aviso sin la lista deja la lista vacia', t => {
+  const { sqlite, repo } = prepararDB(t);
+  aplicar(repo, sobre('1', { existencias_comparadas_en: '2026-12-01T16:00:00.000Z', existencias_omitidas: ['7'] }));
+  aplicar(repo, sobre('2', { existencias_comparadas_en: '2026-12-01T16:05:00.000Z' }));
+  assert.deepEqual(leerAvisoVida(sqlite, 6).omitidas, []);
+});

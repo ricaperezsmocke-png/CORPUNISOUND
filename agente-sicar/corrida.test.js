@@ -2023,3 +2023,21 @@ test('aviso de vida: un pendiente con solo el aviso se descarta con 503 y las ve
   assert.equal(p.lotes.filter(l => l.ventas.length).length, 1, 'las ventas salen en la misma corrida');
   assert.equal((await cargar(p.archivo)).pendiente, null);
 });
+test('aviso de vida: lleva las existencias omitidas de esa vuelta, o [] si no hubo', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-15', existencias: { 1: '3.0000' } });
+  p.deps.reloj = DE_DIA;
+  const filas = [existencia(1), existencia(2, '1.12345')];
+  conExistencias(p, filas);
+  await ejecutar(p.archivo, AVISO, p.deps);
+  assert.deepEqual(conAviso(p).map(l => l.existencias_omitidas), [['2']]);
+  filas.pop();
+  await ejecutar(p.archivo, AVISO, p.deps);
+  assert.deepEqual(conAviso(p).map(l => l.existencias_omitidas), [['2'], []]);
+});
+test('aviso de vida: con mas de 500 omitidas no se manda aviso', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-15' });
+  p.deps.reloj = DE_DIA;
+  conExistencias(p, Array.from({ length: 501 }, (_, i) => existencia(i + 1, '1.12345')));
+  await ejecutar(p.archivo, AVISO, p.deps);
+  assert.equal(conAviso(p).length, 0);
+});

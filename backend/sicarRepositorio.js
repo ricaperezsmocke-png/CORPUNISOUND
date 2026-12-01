@@ -180,7 +180,8 @@ const ESQUEMA = `
   -- Aviso de vida de existencias (venta en línea E2): cuándo terminó el agente de comparar TODAS las existencias. No va en
   -- el respaldo a propósito: tras una restauración falta hasta el siguiente aviso, y faltar = CEDIS no fresca (falla cerrando).
   CREATE TABLE IF NOT EXISTS sicar_avisos_vida (
-    sucursal_id INTEGER PRIMARY KEY, comparadas_en TEXT NOT NULL, recibido_en TEXT NOT NULL
+    sucursal_id INTEGER PRIMARY KEY, comparadas_en TEXT NOT NULL, recibido_en TEXT NOT NULL,
+    omitidas_json TEXT NOT NULL DEFAULT '[]'
   );
   CREATE TABLE IF NOT EXISTS sicar_traspasos_omitidos (
     sucursal_id INTEGER NOT NULL, tra_id TEXT NOT NULL, codigo TEXT NOT NULL, primera_vez TEXT NOT NULL, ultima_vez TEXT NOT NULL,
@@ -505,8 +506,10 @@ function prepararEscrituras(sqlite) {
       (sucursal_id, batch_id, secuencia, hash, respuesta, clientes, ventas, rechazados, fecha, resultado)
       VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 'aceptado')`),
     // El aviso nunca retrocede ni queda después de su recepción (reloj de la tienda adelantado = aviso «del futuro»).
-    avisoVida: sqlite.prepare(`INSERT INTO sicar_avisos_vida (sucursal_id, comparadas_en, recibido_en) VALUES (?, ?, ?)
-      ON CONFLICT(sucursal_id) DO UPDATE SET comparadas_en=excluded.comparadas_en, recibido_en=excluded.recibido_en
+    avisoVida: sqlite.prepare(`INSERT INTO sicar_avisos_vida (sucursal_id, comparadas_en, recibido_en, omitidas_json)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(sucursal_id) DO UPDATE SET comparadas_en=excluded.comparadas_en, recibido_en=excluded.recibido_en,
+        omitidas_json=excluded.omitidas_json
       WHERE excluded.comparadas_en > sicar_avisos_vida.comparadas_en`),
     avanzar: sqlite.prepare(`UPDATE sicar_tiendas SET siguiente_secuencia=?, ultima_recepcion=?,
       mapping_version=COALESCE(?, mapping_version) WHERE sucursal_id=?`),
@@ -797,7 +800,7 @@ function crearRepositorioSicar(sqlite, { clientesNativos, alGuardarCompras } = {
     sentencias.avanzar.run(recibo.next_sequence, recibo.received_at, lote.mapping_version, sucursalId);
     if (lote.existencias_comparadas_en !== undefined) {
       const comparadas = new Date(Math.min(Date.parse(lote.existencias_comparadas_en), Date.parse(recibo.received_at)));
-      sentencias.avisoVida.run(sucursalId, comparadas.toISOString(), recibo.received_at);
+      sentencias.avisoVida.run(sucursalId, comparadas.toISOString(), recibo.received_at, JSON.stringify(lote.existencias_omitidas ?? []));
     }
     return recibo;
   });
@@ -903,7 +906,9 @@ function crearRepositorioSicar(sqlite, { clientesNativos, alGuardarCompras } = {
 }
 
 function leerAvisoVida(sqlite, sucursalId) {
-  return sqlite.prepare('SELECT comparadas_en, recibido_en FROM sicar_avisos_vida WHERE sucursal_id = ?').get(sucursalId) ?? null;
+  const fila = sqlite.prepare('SELECT comparadas_en, recibido_en, omitidas_json FROM sicar_avisos_vida WHERE sucursal_id = ?')
+    .get(sucursalId);
+  return fila ? { comparadas_en: fila.comparadas_en, recibido_en: fila.recibido_en, omitidas: JSON.parse(fila.omitidas_json) } : null;
 }
 
 module.exports = { crearRepositorioSicar, ErrorSicar, leerAvisoVida };
