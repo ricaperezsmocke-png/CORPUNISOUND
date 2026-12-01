@@ -736,6 +736,12 @@ if (repoSicar) {
   catch (e) { console.error("[venta-en-linea] no se pudo activar la cuenta autorizadora:", e.message); }
   require("./ventaEnLinea/rutas").registrarRutasVentaEnLinea(app, { sqlite: conexionSqlite, DB: () => DB, requiereLogin,
     requierePermiso, resolverPermisos: resolverPermisosDeRol, mantenimiento });
+  // La página (Entrega 2): ciclo cada 5 minutos. Sin PRESTASHOP_URL/PRESTASHOP_LLAVE solo deja «sin llave»; nunca en pruebas.
+  if (require.main === module) {
+    const { clienteDesdeEntorno } = require("./ventaEnLinea/prestashop/cliente");
+    require("./ventaEnLinea/pagina/ciclo").iniciarCiclo({ sqlite: conexionSqlite, obtenerCliente: () => clienteDesdeEntorno(),
+      mantenimiento });
+  }
 } else app.use("/api/venta-en-linea", (req, res) => res.status(503).json({ codigo: "SIN_PERSISTENCIA" }));
 
 // Auto-persistencia: guarda el DB después de cada mutación exitosa

@@ -3,6 +3,8 @@ const az = require('./autorizaciones');
 const { guardarPrecio } = require('./precios');
 const { exigirAutorizador, estadoAutorizador, PERMISOS_VENTA_WEB: P } = require('./seguridad');
 const cap = require('./capturistas');
+const pagina = require('./pagina/consulta');
+const { clienteDesdeEntorno } = require('./prestashop/cliente');
 
 // Rutas de venta en línea (Entrega 1, Tareas 8 y 9). Todo exige sesión y ver_venta_en_linea; el precio, además,
 // capturar_precio_web Y ser Victor o una cuenta que él apuntó; autorizar, además, autorizar_venta_en_linea Y ser la cuenta
@@ -11,7 +13,7 @@ const cap = require('./capturistas');
 const HISTORIAL_MAX = 100;
 
 function registrarRutasVentaEnLinea(app, { sqlite, DB, requiereLogin, requierePermiso, resolverPermisos, mantenimiento,
-  ahora = () => new Date() }) {
+  ahora = () => new Date(), conexionPagina = () => (clienteDesdeEntorno() ? 'ok' : 'sin_llave') }) {
   const permisos = req => resolverPermisos(req.usuarioToken.rol_id) || [];
   const con = (...claves) => [requiereLogin, ...claves.map(c => requierePermiso(c, resolverPermisos))];
 
@@ -98,6 +100,14 @@ function registrarRutasVentaEnLinea(app, { sqlite, DB, requiereLogin, requierePe
     return guardarPrecio(sqlite, actor,
       { clave: b.clave, precio_centavos: b.precio_centavos, version_esperada: b.version_esperada }, ahora().toISOString());
   }));
+
+  // La página (Entrega 2): estado de lo dado de alta, avisos y bitácora de escrituras. Nunca llama a PrestaShop aquí.
+  app.get('/api/venta-en-linea/pagina', ...con(P.ver), ejecutar(() => pagina.consultarPagina(sqlite, ahora(), conexionPagina())));
+  app.get('/api/venta-en-linea/pagina/avisos', ...con(P.ver), ejecutar(() => pagina.consultarAvisos(sqlite)));
+  app.get('/api/venta-en-linea/pagina/escrituras', ...con(P.ver), ejecutar(req => pagina.consultarEscrituras(sqlite, req.query.clave)));
+  // Ids de PrestaShop (grupo de impuestos, sección raíz, idioma): solo la cuenta de Victor.
+  app.put('/api/venta-en-linea/pagina/ajustes', ...con(P.ver, P.autorizar), ejecutar(req =>
+    pagina.guardarAjustes(sqlite, victor(req), cuerpo(req), ahora())));
 
   // Lista de quién captura precio: solo la cuenta de Victor la ve y la cambia.
   app.get('/api/venta-en-linea/capturistas', ...con(P.ver, P.autorizar), ejecutar(req => {
