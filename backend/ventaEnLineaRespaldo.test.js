@@ -111,7 +111,12 @@ for (const leads of [false, true]) {
     assert.equal(resultado.venta_web_restaurado, true);
     assert.deepEqual(fotoWeb(g), esperada);
     assert.deepEqual(g.sqlite.pragma('foreign_key_check'), []);
-    assert.deepEqual(JSON.parse(filas(g, 'estado')[0].datos).admin, f.DB.admin);
+    // El control de cuentas no viene tal cual de la foto: es el máximo entre el vivo y el de la foto (ver
+    // unirControlCuentas en respaldos.js). El resto de admin sí es exactamente la foto.
+    const { control_cuentas: control, ...adminRestaurado } = JSON.parse(filas(g, 'estado')[0].datos).admin;
+    const { control_cuentas: _controlFoto, ...adminFoto } = f.DB.admin;
+    assert.deepEqual(adminRestaurado, adminFoto);
+    assert.ok(Number.isSafeInteger(control.ultimo_id) && Number.isSafeInteger(control.generacion_sesiones));
     assert.equal(g.sqlite.prepare("SELECT count(*) n FROM sqlite_master WHERE name LIKE 'preparacion_%'").get().n, 0);
   });
 
