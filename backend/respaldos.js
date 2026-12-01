@@ -591,6 +591,18 @@ function compararConEstadoActual(DB, copia) {
  * respaldos hechos después de esa foto, incluido el pre_restauracion que acaba
  * de salvarle el pellejo.
  */
+// Catálogo de venta en línea: se dice siempre si volvió con la copia, si quedó vacío o si se conservó el vivo.
+// Nunca se aparenta haberlo recuperado: sin él, ninguna autorización queda vigente por accidente.
+function resultadoVentaWeb(manifiestoAplicado) {
+  if (manifiestoAplicado && sicar.traeVentaWeb(manifiestoAplicado)) return { venta_web_restaurado: true };
+  if (manifiestoAplicado) {
+    return { venta_web_restaurado: false, aviso_venta_web: 'Este respaldo no incluye el catálogo de venta en línea: '
+      + 'autorizaciones, precios web y su historial quedaron vacíos y hay que volver a capturarlos.' };
+  }
+  return { venta_web_restaurado: false, aviso_venta_web: 'El catálogo de venta en línea no se restauró: se conservó como '
+    + 'estaba. La cuenta autorizadora se vuelve a revisar contra los usuarios restaurados (identidad).' };
+}
+
 async function restaurar(DB, drive, {
   copiaId, llave, clave, confirmacion, usuario = null, permisos = null,
   env = process.env, alTerminar = null,
@@ -739,7 +751,8 @@ async function restaurar(DB, drive, {
         // Solo después del COMMIT se publica la misma foto en memoria, sin ningún await entre ambas operaciones.
         Object.assign(DB, siguiente);
         return { copia, pre_restauracion: pre, aplicado: true, comparacion, reparaciones,
-          sicar_restaurado: !!preparadaSicar, ...(avisoSicar ? { aviso_sicar: avisoSicar } : {}) };
+          sicar_restaurado: !!preparadaSicar, ...(avisoSicar ? { aviso_sicar: avisoSicar } : {}),
+          ...resultadoVentaWeb(preparadaSicar ? foto.sicar : null) };
       }
 
       // Las credenciales vivas se apartan ANTES de mutar. Ver

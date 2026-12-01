@@ -18,7 +18,10 @@ const TABLAS = Object.freeze(['sicar_esquema', 'sicar_tiendas', 'sicar_llaves', 
   'resurtido_config', 'resurtido_config_historial', 'resurtido_existencia_diaria',
   'resurtido_minmax', 'resurtido_ajustes', 'resurtido_ajustes_historial',
   'resurtido_pedidos', 'resurtido_pedido_renglones', 'resurtido_pedido_historial', 'resurtido_empaques',
-  'resurtido_empaques_historial', 'resurtido_avisos', 'resurtido_reservas', 'resurtido_avisos_historial']);
+  'resurtido_empaques_historial', 'resurtido_avisos', 'resurtido_reservas', 'resurtido_avisos_historial',
+  // Catálogo de venta en línea (Entrega 1, 2026-11-29): autorizaciones, precios web y su bitácora.
+  'venta_web_esquema', 'venta_web_config', 'venta_web_productos', 'venta_web_fuentes', 'venta_web_grupos',
+  'venta_web_autorizaciones', 'venta_web_exclusiones', 'venta_web_precios', 'venta_web_bitacora']);
 // Bandeja de clientes (spec 2026-10-18 §4.7): sus tablas viajan en la misma copia y se restauran en la misma transacción
 // que los datos del negocio, porque sus cliente_id apuntan a clientes del JSON. Solo si la base ya las tiene.
 const TABLAS_LEADS = Object.freeze(['centro_leads_schema_version', 'lead_fuentes', 'lead_contenidos', 'lead_eventos_externos',
@@ -49,6 +52,8 @@ const TABLAS_35 = Object.freeze(TABLAS.slice(0, 35));
 const TABLAS_44 = Object.freeze(TABLAS.slice(0, 44));
 // Generación de mínimos y máximos (2026-11-18), anterior a pedidos, empaques y avisos (con y sin bandeja).
 const TABLAS_50 = Object.freeze(TABLAS.slice(0, 50));
+// Generación de resurtido completo (2026-11-19), anterior al catálogo de venta en línea (con y sin bandeja).
+const TABLAS_58 = Object.freeze(TABLAS.slice(0, 58));
 const GENERACIONES = Object.freeze([Object.freeze(TABLAS.slice(0, 10)), Object.freeze(TABLAS.slice(0, 12)),
   Object.freeze(TABLAS.slice(0, 14)), TABLAS_15,
   Object.freeze([...TABLAS_15, ...TABLAS_LEADS]), TABLAS_16, Object.freeze([...TABLAS_16, ...TABLAS_LEADS]),
@@ -59,7 +64,8 @@ const GENERACIONES = Object.freeze([Object.freeze(TABLAS.slice(0, 10)), Object.f
   TABLAS_34, Object.freeze([...TABLAS_34, ...TABLAS_LEADS]),
   TABLAS_35, Object.freeze([...TABLAS_35, ...TABLAS_LEADS]),
   TABLAS_44, Object.freeze([...TABLAS_44, ...TABLAS_LEADS]),
-  TABLAS_50, Object.freeze([...TABLAS_50, ...TABLAS_LEADS]), TABLAS, TODAS]);
+  TABLAS_50, Object.freeze([...TABLAS_50, ...TABLAS_LEADS]),
+  TABLAS_58, Object.freeze([...TABLAS_58, ...TABLAS_LEADS]), TABLAS, TODAS]);
 const CON_BANDEJA = new Set(GENERACIONES.filter(tablas => tablas.includes(TABLAS_LEADS[0])));
 const MAX_TROZO = 2 * 1024 * 1024;
 // Margen para cabecera, gzip y cifrado, incluso con datos que no comprimen.
@@ -77,11 +83,23 @@ const existe = (sqlite, tabla) => !!sqlite.prepare("SELECT 1 FROM sqlite_master 
 const conLeads = sqlite => TABLAS_LEADS.every(tabla => existe(sqlite, tabla));
 const versionLeads = sqlite => sqlite.prepare('SELECT version FROM centro_leads_schema_version WHERE id = 1').get()?.version ?? null;
 
-// SICAR o conversaciones: cualquiera de los dos hace que la copia relacional entre al respaldo.
+// Una decisión de venta en línea (aun revocada) o la cuenta autorizadora vinculada obliga a respaldar las nueve tablas.
+// La versión, el marcador, el diagnóstico de activación y el índice de productos/fuentes no conceden nada: no cuentan.
+const DECISIONES_WEB = Object.freeze(['venta_web_grupos', 'venta_web_autorizaciones', 'venta_web_exclusiones',
+  'venta_web_precios', 'venta_web_bitacora']);
+function hayDatosVentaWeb(sqlite) {
+  const hay = tabla => !!sqlite.prepare(`SELECT 1 FROM ${tabla} LIMIT 1`).get();
+  return DECISIONES_WEB.some(hay)
+    || !!sqlite.prepare("SELECT 1 FROM venta_web_config WHERE clave = 'cuenta_autorizadora' LIMIT 1").get();
+}
+const traeVentaWeb = manifiesto => Object.hasOwn(manifiesto?.conteos || {}, 'venta_web_config');
+
+// SICAR, venta en línea o conversaciones: cualquiera hace que la copia relacional entre al respaldo.
 function tieneDatosSicar(repo) {
   const sqlite = repo.conexionParaRespaldo();
   const hay = tabla => !!sqlite.prepare(`SELECT 1 FROM ${tabla} LIMIT 1`).get();
-  return TABLAS.slice(1).some(hay) || (conLeads(sqlite) && TABLAS_LEADS.slice(1).some(hay));
+  return TABLAS_58.slice(1).some(hay) || hayDatosVentaWeb(sqlite)
+    || (conLeads(sqlite) && TABLAS_LEADS.slice(1).some(hay));
 }
 
 /**
@@ -216,8 +234,10 @@ async function crearSnapshotSicar(repo, drive, contexto) {
     const hayCerradas = hay('compras_cerradas');
     const hayCompras = hayCerradas || TABLAS.slice(30, 34).some(hay);
     const haySeguimiento = TABLAS.slice(35, 44).some(hay);
-    const hayResurtido = TABLAS.slice(44).some(hay);
-    const base = hayResurtido ? TABLAS : haySeguimiento ? TABLAS_44 : hayCerradas ? TABLAS_35 : hayCompras ? TABLAS_34 : TABLAS_30;
+    const hayResurtido = TABLAS_58.slice(44).some(hay);
+    // Con decisiones de venta en línea viaja la generación completa; sin ellas, la de 58 tablas sigue igual que antes.
+    const base = hayDatosVentaWeb(lector) ? TABLAS : hayResurtido ? TABLAS_58 : haySeguimiento ? TABLAS_44
+      : hayCerradas ? TABLAS_35 : hayCompras ? TABLAS_34 : TABLAS_30;
     tablasFoto = base;
     if (conLeads(lector)) {
       tablasFoto = [...base, ...TABLAS_LEADS];
@@ -324,7 +344,7 @@ async function prepararRestauracionSicar(repo, drive, manifiesto) {
     sqlite.transaction(() => {
       for (const tabla of TABLAS) {
         const original = sqlite.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name=?").get(tabla).sql;
-        const preparado = original.replace(/\b(?:sicar|facturas|compras|seguimiento|resurtido)_[a-z_]+\b/g,
+        const preparado = original.replace(/\b(?:sicar|facturas|compras|seguimiento|resurtido|venta_web)_[a-z_]+\b/g,
           nombre => TABLAS.includes(nombre) ? PREFIJO + nombre : nombre);
         sqlite.exec(preparado);
       }
@@ -430,4 +450,4 @@ async function prepararRestauracionSicar(repo, drive, manifiesto) {
 }
 
 module.exports = { crearSnapshotSicar, prepararRestauracionSicar, verificarSnapshotSicar, configurarContexto, tieneDatosSicar,
-  desligarLeadsParciales, TABLAS, TABLAS_15, TABLAS_LEADS, MAX_TROZO };
+  desligarLeadsParciales, traeVentaWeb, TABLAS, TABLAS_15, TABLAS_LEADS, MAX_TROZO };

@@ -52,7 +52,7 @@ test("un usuario sin listas declaradas no se filtra", () => {
   // modulos/permisos, se muestra todo en vez de dejar el menú vacío.
   const vistas = categoriasVisibles({});
   assert.equal(vistas.length, 3);
-  assert.equal(vistas.reduce((n, c) => n + c.modulos.length, 0), 22);
+  assert.equal(vistas.reduce((n, c) => n + c.modulos.length, 0), 23);
 });
 
 test("hacen falta el módulo Y el permiso, no uno solo", () => {
@@ -115,6 +115,7 @@ const PARES_CONGELADOS = {
   crm:             { modulo: "crm",           permiso: undefined },
   radar_demanda:   { modulo: "radar_demanda", permiso: ["ver_radar_demanda", "registrar_demanda", "ver_resumen_demanda"] },
   ml:              { modulo: "ml",            permiso: undefined },
+  venta_en_linea:  { modulo: "venta_en_linea", permiso: "ver_venta_en_linea" },
   gerencia_ventas: { modulo: "pos", permiso: [
     "usar_gerente_ventas", "editar_objetivos_venta", "administrar_metas_personalizadas", "anular_capturas_metas", "cerrar_mes_objetivos",
   ] },
@@ -221,4 +222,12 @@ test("Cortes SICAR solo aparece con el modulo admin y el permiso ver_cortes_sica
   assert.equal(moduloVisible(modulo, { modulos: ["admin"], permisos: ["ver_cortes_sicar"] }), true);
   assert.equal(moduloVisible(modulo, { modulos: ["admin"], permisos: ["asignar_cajeros_sicar"] }), false);
   assert.equal(moduloVisible(modulo, { modulos: ["pos"], permisos: ["ver_cortes_sicar"] }), false);
+});
+
+test("Venta en Línea pide su módulo y su permiso exacto; un permiso vecino no basta", () => {
+  const venta = CATEGORIAS.flatMap((c) => c.modulos).find((m) => m.id === "venta_en_linea");
+  assert.equal(venta.permiso, "ver_venta_en_linea");
+  assert.equal(moduloVisible(venta, { modulos: ["venta_en_linea"], permisos: ["capturar_precio_web", "autorizar_venta_en_linea"] }), false);
+  assert.equal(moduloVisible(venta, { modulos: [], permisos: ["ver_venta_en_linea"] }), false);
+  assert.equal(moduloVisible(venta, { modulos: ["venta_en_linea"], permisos: ["ver_venta_en_linea"] }), true);
 });

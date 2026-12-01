@@ -2,6 +2,8 @@ const { esPublicoSicar } = require('./sicarVinculos');
 const { artIdsDelLote, marcarPendientes } = require('./seguimientoFactura/pendientes');
 const { aDiezmilesimas } = require('./cantidades');
 const { observarExistencias } = require('./resurtido/existenciaDiaria');
+const { migrarVentaEnLinea } = require('./ventaEnLinea/migracion');
+const { observarFuentes } = require('./ventaEnLinea/observacion');
 
 class ErrorSicar extends Error {
   constructor(codigo, mensaje, siguienteSecuencia) {
@@ -617,6 +619,9 @@ function crearRepositorioSicar(sqlite, { clientesNativos, alGuardarCompras } = {
       }
       sqlite.prepare('INSERT INTO sicar_esquema(version, aplicada) VALUES (2, ?)').run(new Date().toISOString());
     }
+    migrarVentaEnLinea(sqlite);
+    // Recorrido completo: siembra la foto la primera vez y detecta cambios que no pasaron por un lote (restauración).
+    observarFuentes(sqlite);
   })();
   const sentencias = prepararEscrituras(sqlite);
   const leerEstado = sqlite.prepare('SELECT siguiente_secuencia, ultima_recepcion FROM sicar_tiendas WHERE sucursal_id=?');
@@ -696,6 +701,8 @@ function crearRepositorioSicar(sqlite, { clientesNativos, alGuardarCompras } = {
         clave: limpiarTexto(articulo.clave), descripcion: limpiarTexto(articulo.descripcion),
         categoria: limpiarTexto(articulo.categoria), departamento: limpiarTexto(articulo.departamento), actualizado_en });
     }
+    // Venta en línea: un cambio de clave o clasificación vence las aprobaciones en esta misma transacción.
+    if (lote.articulos?.length) observarFuentes(sqlite, { sucursalId, artIds: lote.articulos.map(a => a.art_id), ahora: actualizado_en });
     for (const proveedor of lote.proveedores || []) {
       sentencias.proveedor.run({ sucursal_id: sucursalId, prv_id: proveedor.prv_id, nombre: limpiarTexto(proveedor.nombre),
         rfc: proveedor.rfc ?? null, trae_rfc: Object.hasOwn(proveedor, 'rfc') ? 1 : 0, actualizado_en });

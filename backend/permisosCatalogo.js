@@ -193,6 +193,13 @@ const PERMISOS = [
   // mueve dinero ni inventario, pero cambia lo que el sistema recomienda
   // comprar: va con permiso propio, no prestado de ver o registrar demanda.
   { clave: "marcar_pedido_proveedor", etiqueta: "Marcar Pedido al Proveedor", modulo: "radar_demanda", implementado: true },
+  // ---- Venta en línea (Entrega 1, 2026-11-29) ----
+  // Autorizar exige ADEMÁS ser la cuenta de Victor, verificada en el servidor: el rol Administrador recibe este permiso
+  // solo, así que el permiso por sí mismo nunca basta (decisión de Victor).
+  { clave: "ver_venta_en_linea", etiqueta: "Ver Catálogo de Venta en Línea", modulo: "venta_en_linea", implementado: true },
+  { clave: "capturar_precio_web", etiqueta: "Capturar Precio Web", modulo: "venta_en_linea", implementado: true },
+  { clave: "autorizar_venta_en_linea", etiqueta: "Autorizar Productos para Venta en Línea (solo Victor)", modulo: "venta_en_linea",
+    implementado: true },
 ];
 
 const MODULOS_SISTEMA = [
@@ -209,6 +216,7 @@ const MODULOS_SISTEMA = [
   { id: "respaldos", nombre: "Respaldos" },
   { id: "radar_demanda", nombre: "Radar de Demanda" },
   { id: "supervision", nombre: "Supervisión de tiendas" },
+  { id: "venta_en_linea", nombre: "Venta en Línea" },
 ];
 
 function listarPermisos() {
