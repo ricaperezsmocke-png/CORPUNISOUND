@@ -1560,7 +1560,8 @@ app.post("/api/usuarios", requiereLogin, requierePermiso("dar_alta_personal", re
       if (daDeMas) return res.status(403).json({ error: "No puedes dar de alta con ese rol" });
       datos = { ...datos, rol_id: rolId, sucursal_id: suya };
     }
-    const autor = { id: req.usuarioToken.id, nombre: req.usuarioToken.nombre };
+    const { id, nombre, sello, gen } = req.usuarioToken;
+    const autor = { id, nombre, sello, gen };
     res.json(await crearUsuario(DB, datos, autor));
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
@@ -1571,7 +1572,8 @@ app.put("/api/usuarios/:id", requiereLogin, requierePermiso("administrar_roles",
     if (req.body.activo !== undefined && !req.body.activo && esAccionSobreSiMismo(req.params.id, req.usuarioToken.id)) {
       throw new Error("No puedes desactivarte a ti mismo mientras tienes la sesión abierta");
     }
-    res.json(await actualizarUsuario(DB, req.params.id, req.body));
+    const { id, sello, gen } = req.usuarioToken;
+    res.json(await actualizarUsuario(DB, req.params.id, req.body, { id, sello, gen }));
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 
@@ -3411,6 +3413,9 @@ app.post("/api/respaldos/:id/restaurar", requiereLogin, requierePermiso("restaur
     // Drive caído no son un ataque, y contarlos dejaría a Victor fuera de su
     // propio botón justo el día que lo necesita.
     if (/clave de restauración/i.test(e.message)) registrarFallo(intentosRestauracion, usuario);
+    // Si la base SÍ se reemplazó y falló después, también se cortan las sesiones: la generación subió en memoria
+    // pero no se guardó, y sin este corte un reinicio la haría retroceder.
+    if (/base SI se reemplazó/.test(e.message)) invalidarSesionesAnterioresA(Date.now());
     res.status(400).json({ error: e.message });
   }
 });

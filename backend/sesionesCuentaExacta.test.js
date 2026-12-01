@@ -16,7 +16,7 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const jwt = require("jsonwebtoken");
 const { firmarToken, requiereLogin, configurarRevisionDeCuenta, configurarControlDeSesiones, revisarSesion } = require("./auth");
-const { crearUsuario, eliminarUsuario, prepararControlCuentas, cuentaParaSesion } = require("./usuarios");
+const { crearUsuario, actualizarUsuario, eliminarUsuario, prepararControlCuentas, cuentaParaSesion } = require("./usuarios");
 const { reconciliarTrasRestaurar } = require("./reconciliarRestauracion");
 const { sembrarRolesIniciales } = require("./roles");
 
@@ -177,9 +177,12 @@ test("el corte de sesiones vive en el DB: sube con cada restauración y no depen
   persistencia.guardar(DB);
   const recargado = persistencia.cargar();
   assert.equal(recargado.admin.control_cuentas.generacion_sesiones, generacion + 1);
+  // Los dos lectores del arranque se reconectan al estado RECARGADO, como en un reinicio real.
   configurarControlDeSesiones(() => recargado.admin.control_cuentas);
+  configurarRevisionDeCuenta((id) => cuentaParaSesion(recargado, id));
   assert.equal(pasar(antes).siguio, false);
-  configurarControlDeSesiones(() => DB.admin.control_cuentas);
+  assert.equal(pasar(firmarToken(recargado.admin.usuarios[0])).siguio, true, "Tras reiniciar, entrar de nuevo funciona");
+  instalarRevision(DB);
   assert.equal(pasar(firmarToken(DB.admin.usuarios[0])).siguio, true, "Entrando de nuevo, la sesión vale");
 });
 
@@ -236,4 +239,46 @@ test("la lista de personal y el alta no exponen el sello", async () => {
   assert.equal("sello" in nueva, false);
   assert.equal(typeof DB.admin.usuarios.at(-1).sello, "string");
   assert.equal(require("./usuarios").listarUsuarios(DB).some((u) => "sello" in u), false);
+});
+
+test("un alta que esperaba mientras se restauró un respaldo se rechaza y no queda firmada por otra persona", async () => {
+  const DB = nuevoDB();
+  DB.admin.usuarios.push({ id: 1, usuario: "ana", nombre: "Ana", rol_id: 1, activo: true });
+  instalarRevision(DB);
+  const { sello } = DB.admin.usuarios[0];
+  const autor = { id: 1, nombre: "Ana", sello, gen: DB.admin.control_cuentas.generacion_sesiones };
+  const pendiente = crearUsuario(DB, datosAlta("nueva"), autor);
+  // Mientras se calcula la contraseña, se restaura una foto donde el número 1 es Beatriz.
+  DB.admin.usuarios[0] = { id: 1, usuario: "beatriz", nombre: "Beatriz", rol_id: 1, activo: true };
+  reconciliarTrasRestaurar(DB);
+  await assert.rejects(pendiente, /se restauró/);
+  assert.equal(DB.admin.usuarios.some((u) => u.usuario === "nueva"), false);
+});
+
+test("cambiar una contraseña mientras se restauró un respaldo no la escribe en otra cuenta", async () => {
+  const DB = nuevoDB();
+  DB.admin.usuarios.push({ id: 1, usuario: "victor", rol_id: 1, activo: true, password_hash: "h-victor" },
+    { id: 5, usuario: "cajera", rol_id: 3, activo: true, password_hash: "h-cajera" });
+  instalarRevision(DB);
+  const v = DB.admin.usuarios[0];
+  const autor = { id: 1, sello: v.sello, gen: DB.admin.control_cuentas.generacion_sesiones };
+  const pendiente = actualizarUsuario(DB, 5, { password: "nueva123" }, autor);
+  // La foto restaurada trae las cuentas en otro orden y una cuenta distinta donde estaba la cajera.
+  DB.admin.usuarios = [{ id: 9, usuario: "otra", rol_id: 1, activo: true, password_hash: "h-otra" }, v,
+    { id: 5, usuario: "cajera", rol_id: 3, activo: true, password_hash: "h-cajera" }];
+  reconciliarTrasRestaurar(DB);
+  await assert.rejects(pendiente, /se restauró/);
+  assert.deepEqual(DB.admin.usuarios.map((u) => u.password_hash), ["h-otra", "h-victor", "h-cajera"]);
+});
+
+test("sin restauración, cambiar la contraseña la escribe en la cuenta correcta aunque la lista cambie de orden", async () => {
+  const DB = nuevoDB();
+  DB.admin.usuarios.push({ id: 1, usuario: "victor", rol_id: 1, activo: true, password_hash: "h1" },
+    { id: 5, usuario: "cajera", rol_id: 3, activo: true, password_hash: "h5" });
+  const pendiente = actualizarUsuario(DB, 5, { password: "nueva123" });
+  DB.admin.usuarios.reverse();
+  const r = await pendiente;
+  assert.equal("sello" in r, false, "La respuesta de la edición no expone el sello");
+  assert.equal(DB.admin.usuarios.find((u) => u.id === 1).password_hash, "h1");
+  assert.notEqual(DB.admin.usuarios.find((u) => u.id === 5).password_hash, "h5");
 });

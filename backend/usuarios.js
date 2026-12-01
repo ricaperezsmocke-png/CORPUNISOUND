@@ -110,6 +110,19 @@ function cuentaParaSesion(DB, usuarioId) {
   return { rol_id: cuenta.rol_id, sello: cuenta.sello ?? null };
 }
 
+/**
+ * Una operación que esperó (el cálculo de la contraseña tarda a propósito) no debe escribir sobre una base que
+ * cambió en medio: si se restauró un respaldo, la generación subió, o la cuenta de quien la pidió ya no es la misma.
+ * Se rechaza y se pide repetir; sin esto, el alta quedaba firmada por una persona que en la base nueva es otra.
+ */
+function exigirMismaBase(DB, autor) {
+  if (!autor || !Object.hasOwn(autor, "gen")) return;
+  const vigente = DB.admin.control_cuentas?.generacion_sesiones ?? 0;
+  if (autor.gen !== vigente || cuentaParaSesion(DB, autor.id)?.sello !== (autor.sello ?? null)) {
+    throw new Error("El sistema se restauró mientras se guardaba. Vuelve a iniciar sesión e intenta de nuevo.");
+  }
+}
+
 function anotarMaximo(DB) {
   if (!DB.admin.control_cuentas) prepararControlCuentas(DB);
   const c = DB.admin.control_cuentas;
@@ -204,6 +217,7 @@ async function crearUsuario(DB, datos, autor = null) {
    * duplicados de Gastos.
    */
   const hash = await hashearPassword(datos.password);
+  exigirMismaBase(DB, autor);
 
   if (!(DB.pos?.sucursales || []).some((s) => Number(s.id) === (Number(datos.sucursal_id) || 1))) {
     throw new Error("La sucursal asignada no existe");
@@ -237,10 +251,15 @@ async function crearUsuario(DB, datos, autor = null) {
   return sinPassword;
 }
 
-async function actualizarUsuario(DB, id, datos) {
+async function actualizarUsuario(DB, id, datos, autor = null) {
+  if (datos.password && datos.password.length < 6) throw new Error("La contraseña debe tener al menos 6 caracteres");
+  // La contraseña se calcula ANTES de ubicar la cuenta: antes se ubicaba la posición, se esperaba el cálculo y se
+  // escribía en esa posición; si en medio se restauraba un respaldo, la contraseña caía en OTRA cuenta.
+  // De aquí al final no hay ningún `await`.
+  const hashNuevo = datos.password ? await hashearPassword(datos.password) : null;
+  exigirMismaBase(DB, autor);
   const idx = DB.admin.usuarios.findIndex((u) => u.id === Number(id));
   if (idx === -1) throw new Error("Usuario no encontrado");
-  if (datos.password && datos.password.length < 6) throw new Error("La contraseña debe tener al menos 6 caracteres");
 
   // El vendedor se valida contra la sucursal QUE VA A QUEDAR, no la anterior:
   // si se mueve la cuenta de tienda y de vendedor en la misma edición, lo que
@@ -278,10 +297,8 @@ async function actualizarUsuario(DB, id, datos) {
             : (DB.admin.usuarios[idx].vendedor_id ?? null)),
     activo: datos.activo !== undefined ? !!datos.activo : DB.admin.usuarios[idx].activo,
   };
-  if (datos.password) {
-    DB.admin.usuarios[idx].password_hash = await hashearPassword(datos.password);
-  }
-  const { password_hash, ...sinPassword } = DB.admin.usuarios[idx];
+  if (hashNuevo) DB.admin.usuarios[idx].password_hash = hashNuevo;
+  const { password_hash, sello, ...sinPassword } = DB.admin.usuarios[idx];
   return sinPassword;
 }
 
