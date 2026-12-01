@@ -754,8 +754,22 @@ app.use((req, res, next) => {
  */
 const METODOS_QUE_ESCRIBEN = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
+// Cada escritura que pasa queda contada hasta que su respuesta termina (o se corta la conexión), para que la
+// restauración la espere (ver esperarSinEscrituras en mantenimiento.js). La propia restauración no se cuenta:
+// se esperaría a sí misma.
+const RUTA_RESTAURAR = /^\/api\/respaldos\/[^/]+\/restaurar\/?$/;
+function cuentaEscritura(req, res, next) {
+  if (!METODOS_QUE_ESCRIBEN.has(req.method) || RUTA_RESTAURAR.test(req.path)) return next();
+  mantenimiento.entraEscritura();
+  let salio = false;
+  const salir = () => { if (!salio) { salio = true; mantenimiento.saleEscritura(); } };
+  res.on("finish", salir);
+  res.on("close", salir);
+  return next();
+}
+
 app.use((req, res, next) => {
-  if (!mantenimiento.estaActivo() || !METODOS_QUE_ESCRIBEN.has(req.method)) return next();
+  if (!mantenimiento.estaActivo() || !METODOS_QUE_ESCRIBEN.has(req.method)) return cuentaEscritura(req, res, next);
   const info = mantenimiento.estado();
   return res.status(503).json({
     error:
@@ -3413,8 +3427,9 @@ app.post("/api/respaldos/:id/restaurar", requiereLogin, requierePermiso("restaur
     // Drive caído no son un ataque, y contarlos dejaría a Victor fuera de su
     // propio botón justo el día que lo necesita.
     if (/clave de restauración/i.test(e.message)) registrarFallo(intentosRestauracion, usuario);
-    // Si la base SÍ se reemplazó y falló después, también se cortan las sesiones: la generación subió en memoria
-    // pero no se guardó, y sin este corte un reinicio la haría retroceder.
+    // Si la base SÍ se reemplazó y falló después, se cortan las sesiones de este proceso: la generación subió en
+    // memoria pero no se guardó. Este corte también vive en memoria; tras un reinicio vuelve la base anterior
+    // completa, y sus sesiones corresponden a esa misma base.
     if (/base SI se reemplazó/.test(e.message)) invalidarSesionesAnterioresA(Date.now());
     res.status(400).json({ error: e.message });
   }

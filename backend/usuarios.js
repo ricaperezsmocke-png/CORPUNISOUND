@@ -253,9 +253,9 @@ async function crearUsuario(DB, datos, autor = null) {
 
 async function actualizarUsuario(DB, id, datos, autor = null) {
   if (datos.password && datos.password.length < 6) throw new Error("La contraseña debe tener al menos 6 caracteres");
-  // La contraseña se calcula ANTES de ubicar la cuenta: antes se ubicaba la posición, se esperaba el cálculo y se
-  // escribía en esa posición; si en medio se restauraba un respaldo, la contraseña caía en OTRA cuenta.
-  // De aquí al final no hay ningún `await`.
+  // La contraseña se calcula ANTES de ubicar la cuenta: antes se ubicaba, se esperaba el cálculo y se escribía en el
+  // registro ubicado; si en medio se restauraba un respaldo, el cambio caía en el registro viejo y se perdía sin
+  // avisar. De aquí al final no hay ningún `await`.
   const hashNuevo = datos.password ? await hashearPassword(datos.password) : null;
   exigirMismaBase(DB, autor);
   const idx = DB.admin.usuarios.findIndex((u) => u.id === Number(id));

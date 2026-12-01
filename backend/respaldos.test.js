@@ -1014,6 +1014,39 @@ for (const [caso, vivo, foto, esperado] of [
   });
 }
 
+test("restaurar ESPERA a las escrituras que ya estaban en curso antes de tocar la base", async () => {
+  // Un documento de expediente o un alta que esperaba a Drive terminaba de escribir sobre la base RESTAURADA,
+  // ligado a quien tuviera ese número en la foto. Ahora la restauración espera a que terminen.
+  const mantenimiento = require("./mantenimiento");
+  const { DB, drive, copia } = await conRespaldoListo();
+  DB.admin.marca_en_curso = "antes";
+  mantenimiento.entraEscritura(); // una escritura que entró antes de la restauración y sigue esperando
+  const pendiente = restaurar(DB, drive, {
+    copiaId: copia.id, llave: LLAVE, clave: ENV_OK.CLAVE_RESTAURACION,
+    confirmacion: PALABRA_CONFIRMACION,
+    usuario: { nombre: "Victor" }, permisos: PERMISOS_GLOBALES, env: ENV_OK,
+  });
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(mantenimiento.estaActivo(), true, "Las escrituras nuevas ya están frenadas");
+  assert.equal(DB.admin.marca_en_curso, "antes", "La base no se toca mientras haya una escritura en curso");
+  DB.admin.marca_en_curso = "la escritura en curso terminó sobre la base vieja";
+  mantenimiento.saleEscritura();
+  await pendiente;
+  assert.equal(DB.admin.marca_en_curso, undefined, "Ya terminada, la restauración sí reemplazó la base");
+  assert.equal(mantenimiento.estaActivo(), false);
+});
+
+test("si las escrituras en curso no terminan a tiempo, la espera falla con un mensaje claro", async () => {
+  const mantenimiento = require("./mantenimiento");
+  mantenimiento.entraEscritura();
+  try {
+    await assert.rejects(mantenimiento.esperarSinEscrituras(30), /No se restauró nada/);
+  } finally {
+    mantenimiento.saleEscritura();
+  }
+  await mantenimiento.esperarSinEscrituras(30); // sin pendientes resuelve de inmediato
+});
+
 test("si NO hay conexión viva, restaurar sí recupera la del respaldo (servidor nuevo)", async () => {
   // El otro lado de la moneda: levantar el sistema desde cero en un servidor
   // limpio SÍ debe recuperar la conexión que venga en la foto.

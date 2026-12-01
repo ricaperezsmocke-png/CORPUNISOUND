@@ -703,6 +703,10 @@ async function restaurar(DB, drive, {
     );
 
     try {
+      // Con el bloqueo ya puesto, se espera a las escrituras que habían entrado antes (ver mantenimiento.js):
+      // así terminan sobre la base actual, quedan dentro del respaldo previo y ninguna escribe sobre la restaurada.
+      await mantenimiento.esperarSinEscrituras();
+
       // La red de seguridad. Si esto falla, NO se restaura: mejor no restaurar que
       // restaurar sin poder deshacerlo.
       let pre;

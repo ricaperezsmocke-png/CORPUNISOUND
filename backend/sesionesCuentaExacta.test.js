@@ -275,6 +275,8 @@ test("sin restauración, cambiar la contraseña la escribe en la cuenta correcta
   const DB = nuevoDB();
   DB.admin.usuarios.push({ id: 1, usuario: "victor", rol_id: 1, activo: true, password_hash: "h1" },
     { id: 5, usuario: "cajera", rol_id: 3, activo: true, password_hash: "h5" });
+  prepararControlCuentas(DB);
+  assert.equal(typeof DB.admin.usuarios[1].sello, "string", "La cuenta sí tiene sello internamente");
   const pendiente = actualizarUsuario(DB, 5, { password: "nueva123" });
   DB.admin.usuarios.reverse();
   const r = await pendiente;
