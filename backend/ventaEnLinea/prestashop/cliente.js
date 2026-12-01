@@ -1,0 +1,93 @@
+const { desdeXml, aXml } = require('./xml');
+
+// Cliente del webservice de PrestaShop (Entrega 2). La llave viaja SOLO en la cabecera Authorization (nunca como ws_key en
+// la URL, que acabaría en registros). Ningún error lleva la URL, la llave ni el cuerpo: solo un código.
+// Lecturas en JSON (output_format=JSON); escrituras en XML, que es lo que el webservice acepta.
+const CODIGOS = Object.freeze(['PS_TIEMPO', 'PS_RED', 'PS_HTTP_401', 'PS_HTTP_4XX', 'PS_HTTP_5XX', 'PS_RESPUESTA']);
+
+class ErrorPrestaShop extends Error {
+  constructor(codigo, status = null) {
+    super(codigo);
+    this.name = 'ErrorPrestaShop';
+    this.codigo = codigo;
+    this.status = status;
+    // Sin causa ni pila del fetch original: podrían traer la URL.
+    this.stack = `ErrorPrestaShop: ${codigo}`;
+  }
+}
+
+const RECURSO = /^[a-z_]+(\/[1-9]\d{0,9})?$/;
+
+function crearCliente({ url, llave, fetchImpl = fetch, timeoutMs = 15000 }) {
+  if (typeof url !== 'string' || !/^https?:\/\/[^\s/?#]+/.test(url) || typeof llave !== 'string' || !llave) {
+    throw new ErrorPrestaShop('PS_CONFIGURACION');
+  }
+  const base = `${url.replace(/\/+$/, '')}/api/`;
+  const autorizacion = `Basic ${Buffer.from(`${llave}:`).toString('base64')}`;
+
+  async function pedir(metodo, recurso, query, cuerpo) {
+    if (!RECURSO.test(recurso)) throw new ErrorPrestaShop('PS_RECURSO');
+    const params = new URLSearchParams(query || {});
+    const destino = `${base}${recurso}${params.size ? `?${params}` : ''}`;
+    const control = new AbortController();
+    const reloj = setTimeout(() => control.abort(), timeoutMs);
+    let respuesta, texto;
+    try {
+      respuesta = await fetchImpl(destino, { method: metodo, signal: control.signal, headers: {
+        Authorization: autorizacion, ...(cuerpo ? { 'Content-Type': 'application/xml' } : {}) }, body: cuerpo });
+      texto = await respuesta.text();
+    } catch (e) {
+      throw new ErrorPrestaShop(e?.name === 'AbortError' ? 'PS_TIEMPO' : 'PS_RED');
+    } finally {
+      clearTimeout(reloj);
+    }
+    if (respuesta.status === 401) throw new ErrorPrestaShop('PS_HTTP_401', 401);
+    if (respuesta.status >= 500) throw new ErrorPrestaShop('PS_HTTP_5XX', respuesta.status);
+    if (respuesta.status >= 400) throw new ErrorPrestaShop('PS_HTTP_4XX', respuesta.status);
+    return texto;
+  }
+
+  return {
+    /** GET en JSON. PrestaShop responde `[]` cuando una lista viene vacía: se devuelve `{}`. */
+    async get(recurso, query = {}) {
+      const texto = await pedir('GET', recurso, { ...query, output_format: 'JSON' });
+      let datos;
+      try { datos = JSON.parse(texto); } catch { throw new ErrorPrestaShop('PS_RESPUESTA'); }
+      if (Array.isArray(datos)) return {};
+      if (!datos || typeof datos !== 'object') throw new ErrorPrestaShop('PS_RESPUESTA');
+      return datos;
+    },
+    /** Lista de un recurso como arreglo (vacío si no hay). */
+    async lista(recurso, query = {}) {
+      const datos = await this.get(recurso, query);
+      const filas = datos[recurso];
+      if (filas === undefined) return [];
+      if (!Array.isArray(filas)) throw new ErrorPrestaShop('PS_RESPUESTA');
+      return filas;
+    },
+    /** GET en XML, ya convertido: para leer-modificar-escribir devolviendo el mismo documento. */
+    async getXml(recurso) {
+      const texto = await pedir('GET', recurso, {});
+      try { return desdeXml(texto); } catch { throw new ErrorPrestaShop('PS_RESPUESTA'); }
+    },
+    /** POST de un recurso nuevo: `singular` es product, category… Devuelve los datos creados (con id). */
+    async post(recurso, singular, datos) {
+      const texto = await pedir('POST', recurso, {}, aXml(singular, datos));
+      try { return desdeXml(texto).datos; } catch { throw new ErrorPrestaShop('PS_RESPUESTA'); }
+    },
+    async put(recurso, id, singular, datos) {
+      if (!Number.isSafeInteger(Number(id)) || Number(id) < 1) throw new ErrorPrestaShop('PS_RECURSO');
+      const texto = await pedir('PUT', `${recurso}/${Number(id)}`, {}, aXml(singular, { ...datos, id: String(Number(id)) }));
+      try { return desdeXml(texto).datos; } catch { throw new ErrorPrestaShop('PS_RESPUESTA'); }
+    },
+  };
+}
+
+/** Cliente con PRESTASHOP_URL y PRESTASHOP_LLAVE; null si falta alguna (la página queda «sin llave»). */
+function clienteDesdeEntorno(entorno = process.env, opciones = {}) {
+  const url = entorno.PRESTASHOP_URL, llave = entorno.PRESTASHOP_LLAVE;
+  if (!url || !llave) return null;
+  return crearCliente({ url, llave, ...opciones });
+}
+
+module.exports = { crearCliente, clienteDesdeEntorno, ErrorPrestaShop, CODIGOS };
