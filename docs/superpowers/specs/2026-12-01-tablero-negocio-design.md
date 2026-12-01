@@ -95,6 +95,11 @@ en CORPUNISOUND (`backend/gastos.js`, `backend/depositos.js`).
 3. Cuentas: catálogo + depósito con cuenta + salidas registradas + saldo real capturado y
    comparado.
 4. Primero el proyecto; los agentes se actualizan después.
+5. (2026-12-01, respuestas a §9) Otras entradas al banco que se registran: **terminal de tarjeta,
+   MercadoLibre / venta web y transferencias de clientes**. Préstamos y aportaciones no.
+6. (2026-12-01) Ventas **y** costo de lo vendido se muestran **con IVA**, los dos en la misma base.
+7. (2026-12-01) Los gastos del CEDIS/corporativo **se reparten entre las tiendas en partes iguales**.
+8. (2026-12-01) La utilidad, el inventario valuado y las cuentas los ven **solo Victor y el contador**.
 
 ## 6. Diseño
 
@@ -125,10 +130,11 @@ en CORPUNISOUND (`backend/gastos.js`, `backend/depositos.js`).
 - El agente manda `precioCompra` por renglón de venta. El servidor lo guarda en `sicar_detalles`
   como columna nueva y nulable: las ventas viejas no lo traen.
 - **Ventas del mes por tienda:** se cuentan solo las ventas `vigente`, de ambas tablas de detalle
-  (clientes y mostrador). Se usa el importe **sin IVA**, neto de descuento. El costo también va
-  **sin IVA**. Si en la fase del agente resulta que `precioCompra` trae IVA, se le quita con la
-  tasa del artículo. *Llamada de Claude:* ventas y costo en la misma base, sin IVA.
-  - *Llamada de Claude:* el IVA no es del negocio. Victor lo revisa (ver §9).
+  (clientes y mostrador). Se usa el importe **con IVA**, neto de descuento. El costo también va
+  **con IVA**. Si en la fase del agente resulta que `precioCompra` viene sin IVA, se le suma con la
+  tasa del artículo. **Decisión de Victor (§5-6):** ventas y costo en la misma base, con IVA.
+  - Consecuencia aceptada: la utilidad en pesos incluye el IVA de la ganancia, que es de Hacienda.
+    El margen % no cambia.
 - **Costo de lo vendido:** suma de `precioCompra × cantidad` de esos renglones.
 - **Utilidad bruta** = ventas − costo. **Margen** = utilidad bruta / ventas.
 - **Renglones sin costo:** se cuentan y se muestran ("$X de ventas sin costo conocido"). Nunca se
@@ -140,9 +146,13 @@ en CORPUNISOUND (`backend/gastos.js`, `backend/depositos.js`).
 
 - Se suman los gastos **activos** del módulo existente por `sucursal_id` y mes (`fecha`).
 - Desglose por grupo de categoría (`gastosCategorias.js`).
-- Los gastos del CEDIS/corporativo salen en su propio renglón. **No se reparten entre tiendas.**
-  - *Llamada de Claude:* repartirlos sería una regla de negocio que Victor no ha dado.
-- **Utilidad neta** = utilidad bruta − gastos, por tienda y en total.
+- Los gastos del CEDIS/corporativo **se reparten en partes iguales** entre las tiendas físicas
+  activas en ese mes (no MercadoLibre ni CEDIS, que son virtuales). **Decisión de Victor (§5-7).**
+  - El tablero muestra por tienda sus gastos propios y, aparte, la parte del CEDIS que se le cargó,
+    para que se vea qué es suyo y qué es reparto. El total del negocio no cambia con el reparto.
+  - Si el reparto deja centavos sueltos, se cargan a la primera tienda por id; la suma repartida es
+    exacta al gasto del CEDIS.
+- **Utilidad neta** = utilidad bruta − gastos propios − parte del CEDIS, por tienda y en total.
 
 ### 6.4 Cuentas bancarias (módulo nuevo)
 
@@ -167,8 +177,11 @@ en CORPUNISOUND (`backend/gastos.js`, `backend/depositos.js`).
   otro.
 - Un **traspaso entre cuentas** crea un solo registro con cuenta origen y cuenta destino. No
   pueden ser dos registros sueltos que se descuadren.
-- **Otras entradas** (dinero que llega al banco sin ser depósito de tienda: terminal de tarjeta,
-  MercadoLibre, transferencias de clientes, etc.): **PREGUNTA ABIERTA PARA VICTOR (§9-1)**.
+- **Otras entradas** (dinero que llega al banco sin ser depósito de tienda). Tipos decididos por
+  Victor (§5-5): **abono de terminal de tarjeta, MercadoLibre / venta web, transferencia de
+  cliente**, más "otro". Mismas reglas que las salidas: folio, comprobante obligatorio, nombre,
+  cancelación sin borrado. Préstamos y aportaciones no se registran en esta entrega: si llegan, el
+  saldo calculado quedará debajo del real y la diferencia lo mostrará.
 
 **Saldo calculado de una cuenta**
 - Saldo inicial capturado + depósitos activos con esa cuenta + otras entradas − salidas activas
@@ -218,7 +231,7 @@ en CORPUNISOUND (`backend/gastos.js`, `backend/depositos.js`).
 ### 6.6 Permisos (nuevos, separados)
 
 - `ver_tablero_negocio`: ver utilidad, inventario valuado y cuentas.
-  - *Llamada de Claude:* solo Victor y el contador. La cajera no.
+  - **Decisión de Victor (§5-8):** solo Victor y el contador. Cajeras y gerentes no.
 - `registrar_movimientos_cuenta`: capturar salidas y entradas.
 - `cancelar_movimientos_cuenta`: cancelar con motivo.
 - `capturar_saldo_banco`: saldo real y saldo inicial.
@@ -261,9 +274,8 @@ en CORPUNISOUND (`backend/gastos.js`, `backend/depositos.js`).
 
 ## 9. Preguntas abiertas para Victor
 
-1. **Otras entradas al banco:** ¿qué dinero entra a las cuentas sin ser depósito de tienda?
-   (terminal de tarjeta, MercadoLibre, transferencias de clientes, préstamos…). Si no se
-   registran, el saldo calculado siempre quedará por debajo del real.
-2. **Lista de cuentas:** bancos y nombres para darlas de alta.
-3. Revisar las llamadas de Claude marcadas en §6: ventas sin IVA, gastos del CEDIS sin
-   repartir, permisos solo para Victor y el contador, fotos por artículo solo mensuales.
+1. ~~Otras entradas al banco~~ — respondida (§5-5).
+2. **Lista de cuentas:** bancos y nombres para darlas de alta. No bloquea el plan: el catálogo se
+   llena desde la pantalla.
+3. ~~IVA, reparto del CEDIS, permisos~~ — respondidas (§5-6, 5-7, 5-8). Fotos por artículo solo
+   mensuales: se queda la llamada de Claude salvo que Victor diga otra cosa.
