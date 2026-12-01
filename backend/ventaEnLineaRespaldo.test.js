@@ -223,3 +223,48 @@ for (const modo of ['guardarEstado', 'inserción relacional']) {
     assert.deepEqual(g.sqlite.pragma('foreign_key_check'), []);
   });
 }
+
+// Entrega 2 (Tarea 5): las tablas de la página viajan en una generación nueva; la de E1 (67) sigue restaurando.
+const E2 = ['ps_categorias', 'ps_productos', 'ps_escrituras', 'ps_avisos'].map(n => `venta_web_${n}`);
+function sembrarE2(f) {
+  f.sqlite.exec(`INSERT INTO venta_web_ps_categorias VALUES ('["Cuerdas",null]','Cuerdas',NULL,20,'cu-aaaaaaaaaa','hoy');
+    INSERT INTO venta_web_ps_productos VALUES ('G',10,11,'hoy','creado','{"activo":false}','hoy');
+    INSERT INTO venta_web_ps_escrituras VALUES (1,'c1','G','products',10,'alta',NULL,'{"active":"0"}','ok','hoy');
+    INSERT INTO venta_web_ps_avisos VALUES (1,'PRODUCTO_ADOPTADO','G',NULL,'hoy','hoy',1,0)`);
+}
+for (const leads of [false, true]) {
+  test(`copia E2 con leads=${leads} trae y devuelve las tablas de la página`, async t => {
+    const f = preparar(t, leads), g = preparar(t, leads);
+    sembrar(f);
+    sembrarE2(f);
+    const esperada = E2.map(tabla => filas(f, tabla));
+    const { c, foto } = await copia(f);
+    assert.equal(Object.keys(foto.sicar.conteos).length, leads ? 92 : 71);
+    trasladar(f, g);
+    const r = await respaldos.restaurar(g.DB, g.drive, opciones(c.id));
+    assert.equal(r.venta_web_restaurado, true);
+    assert.deepEqual(E2.map(tabla => filas(g, tabla)), esperada);
+    assert.deepEqual(g.sqlite.pragma('foreign_key_check'), []);
+  });
+
+  test(`copia E1 de 67 tablas con leads=${leads} sigue restaurando y deja vacías las de la página`, async t => {
+    const f = preparar(t, leads), g = preparar(t, leads);
+    sembrar(f);
+    const { c, foto } = await copia(f);
+    assert.equal(Object.keys(foto.sicar.conteos).length, leads ? 88 : 67);
+    sembrar(g);
+    sembrarE2(g);
+    trasladar(f, g);
+    const r = await respaldos.restaurar(g.DB, g.drive, opciones(c.id));
+    assert.equal(r.venta_web_restaurado, true);
+    for (const tabla of E2) assert.deepEqual(filas(g, tabla), [], tabla);
+  });
+}
+
+test('solo un aviso de la página también activa la copia relacional completa', async t => {
+  const f = preparar(t);
+  f.sqlite.exec("INSERT INTO venta_web_ps_avisos VALUES (1,'PRODUCTO_AJENO_PRENDIDO',NULL,NULL,'hoy','hoy',1,0)");
+  assert.equal(sicar.tieneDatosSicar(f.repo), true);
+  const { foto } = await copia(f);
+  assert.equal(Object.keys(foto.sicar.conteos).length, 71);
+});

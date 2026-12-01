@@ -3,7 +3,8 @@ const assert = require('node:assert/strict');
 const Database = require('better-sqlite3');
 const { crearRepositorioSicar } = require('./sicarRepositorio');
 
-const TABLAS = ['esquema', 'config', 'productos', 'fuentes', 'grupos', 'autorizaciones', 'exclusiones', 'precios', 'bitacora'];
+const TABLAS = ['esquema', 'config', 'productos', 'fuentes', 'grupos', 'autorizaciones', 'exclusiones', 'precios', 'bitacora',
+  'ps_categorias', 'ps_productos', 'ps_escrituras', 'ps_avisos'];
 function preparar(t) {
   const db = new Database(':memory:');
   t.after(() => db.close());
@@ -15,7 +16,7 @@ function preparar(t) {
 
 test('migración crea nueve tablas, versión propia, índices y marcador sin vincular cuenta', t => {
   const db = preparar(t);
-  assert.deepEqual(db.prepare('SELECT version FROM venta_web_esquema').all(), [{ version: 1 }]);
+  assert.deepEqual(db.prepare('SELECT version FROM venta_web_esquema').all(), [{ version: 1 }, { version: 2 }]);
   assert.deepEqual(db.prepare('SELECT * FROM venta_web_config').all(), [{ clave: 'instalacion_inicial', valor_json: 'true' }]);
   for (const [tabla, columnas] of [
     ['fuentes', ['clave', 'sucursal_id']], ['autorizaciones', ['clave', 'activa']],
