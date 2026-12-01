@@ -556,9 +556,10 @@ const OTRA_LLAVE = Buffer.from("b".repeat(64), "hex");
 // el resultado — una prueba que depende de la anterior es una prueba que miente.
 beforeEach(() => desactivar());
 
-async function conRespaldoListo() {
+async function conRespaldoListo({ antesDeRespaldar } = {}) {
   const DB = nuevoDB();
   const drive = driveConMemoria();
+  antesDeRespaldar?.(DB);
   const copia = await crearRespaldo(DB, drive, { tipo: "dia", llave: LLAVE });
   return { DB, drive, copia };
 }
@@ -989,6 +990,95 @@ test("restaurar CONSERVA la conexión viva de Google Drive y de Mercado Libre", 
     DB.ml.cuenta, { refresh_token: "token-NUEVO-de-ml" },
     "restaurar desconectó Mercado Libre",
   );
+});
+
+for (const [caso, vivo, foto, esperado] of [
+  // Una foto vieja trae un contador menor: la siguiente cuenta podía recibir el número de una borrada después de la
+  // foto, y un corte de sesiones viejo volvía a abrir sesiones ya cerradas.
+  ["foto vieja sobre base viva", { ultimo_id: 90, generacion_sesiones: 7 }, { ultimo_id: 5, generacion_sesiones: 2 }, [90, 8]],
+  // Una base recién levantada trae un control casi vacío: no debe borrar el contador histórico de la foto.
+  ["foto sobre base nueva", { ultimo_id: 1, generacion_sesiones: 0 }, { ultimo_id: 90, generacion_sesiones: 4 }, [90, 5]],
+]) {
+  test(`restaurar une el control de cuentas tomando el máximo (${caso}) y sube la generación una vez`, async () => {
+    const { DB, drive, copia } = await conRespaldoListo({ antesDeRespaldar: (db) => { db.admin.control_cuentas = foto; } });
+    DB.admin.control_cuentas = vivo;
+
+    await restaurar(DB, drive, {
+      copiaId: copia.id, llave: LLAVE, clave: ENV_OK.CLAVE_RESTAURACION,
+      confirmacion: PALABRA_CONFIRMACION,
+      usuario: { nombre: "Victor" }, permisos: PERMISOS_GLOBALES, env: ENV_OK,
+      alTerminar: reconciliarTrasRestaurar,
+    });
+
+    assert.deepEqual([DB.admin.control_cuentas.ultimo_id, DB.admin.control_cuentas.generacion_sesiones], esperado);
+  });
+}
+
+test("restaurar ESPERA a las escrituras que ya estaban en curso antes de tocar la base", async () => {
+  // Un documento de expediente o un alta que esperaba a Drive terminaba de escribir sobre la base RESTAURADA,
+  // ligado a quien tuviera ese número en la foto. Ahora la restauración espera a que terminen.
+  const mantenimiento = require("./mantenimiento");
+  const { DB, drive, copia } = await conRespaldoListo();
+  DB.admin.marca_en_curso = "antes";
+  mantenimiento.entraEscritura(); // una escritura que entró antes de la restauración y sigue esperando
+  const pendiente = restaurar(DB, drive, {
+    copiaId: copia.id, llave: LLAVE, clave: ENV_OK.CLAVE_RESTAURACION,
+    confirmacion: PALABRA_CONFIRMACION,
+    usuario: { nombre: "Victor" }, permisos: PERMISOS_GLOBALES, env: ENV_OK,
+  });
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(mantenimiento.estaActivo(), true, "Las escrituras nuevas ya están frenadas");
+  assert.equal(DB.admin.marca_en_curso, "antes", "La base no se toca mientras haya una escritura en curso");
+  DB.admin.marca_en_curso = "la escritura en curso terminó sobre la base vieja";
+  mantenimiento.saleEscritura();
+  await pendiente;
+  assert.equal(DB.admin.marca_en_curso, undefined, "Ya terminada, la restauración sí reemplazó la base");
+  assert.equal(mantenimiento.estaActivo(), false);
+});
+
+test("si las escrituras en curso no terminan a tiempo, restaurar se cancela sin tocar nada y libera el bloqueo", async () => {
+  const mantenimiento = require("./mantenimiento");
+  const { DB, drive, copia } = await conRespaldoListo();
+  DB.admin.marca_en_curso = "intacta";
+  const copiasAntes = DB.respaldos.copias.length;
+  mantenimiento.entraEscritura();
+  try {
+    await assert.rejects(restaurar(DB, drive, {
+      copiaId: copia.id, llave: LLAVE, clave: ENV_OK.CLAVE_RESTAURACION,
+      confirmacion: PALABRA_CONFIRMACION,
+      usuario: { nombre: "Victor" }, permisos: PERMISOS_GLOBALES, env: ENV_OK, esperaEscriturasMs: 30,
+    }), /No se restauró nada/);
+  } finally {
+    mantenimiento.saleEscritura();
+  }
+  assert.equal(DB.admin.marca_en_curso, "intacta", "La base no se tocó");
+  assert.equal(DB.respaldos.copias.length, copiasAntes, "No se creó respaldo previo");
+  assert.equal(mantenimiento.estaActivo(), false, "El bloqueo se liberó");
+});
+
+test("contarEscritura suelta la escritura cuando el manejador responde, no cuando se corta la conexión", async () => {
+  const mantenimiento = require("./mantenimiento");
+  const { EventEmitter } = require("node:events");
+  const res = Object.assign(new EventEmitter(), { end() { return this; } });
+  mantenimiento.contarEscritura({ method: "POST", path: "/api/usuarios/3/documentos" }, res, () => {});
+  res.emit("close"); // quien pidió se desconectó, pero el manejador sigue esperando a Drive
+  await assert.rejects(mantenimiento.esperarSinEscrituras(30), /No se restauró nada/);
+  res.end(); // el manejador terminó de escribir y respondió
+  await mantenimiento.esperarSinEscrituras(30);
+  // Responder dos veces no descuenta de más: con otra escritura viva, la espera debe seguir bloqueada.
+  const otra = Object.assign(new EventEmitter(), { end() { return this; } });
+  const primera = Object.assign(new EventEmitter(), { end() { return this; } });
+  mantenimiento.contarEscritura({ method: "PUT", path: "/api/usuarios/4" }, otra, () => {});
+  mantenimiento.contarEscritura({ method: "PUT", path: "/api/usuarios/5" }, primera, () => {});
+  primera.end();
+  primera.end();
+  await assert.rejects(mantenimiento.esperarSinEscrituras(30), /No se restauró nada/, "La otra escritura sigue viva");
+  otra.end();
+  await mantenimiento.esperarSinEscrituras(30);
+  for (const path of ["/api/respaldos/1/restaurar", "/API/RESPALDOS/1/RESTAURAR/"]) {
+    mantenimiento.contarEscritura({ method: "POST", path }, Object.assign(new EventEmitter(), { end() {} }), () => {});
+    await mantenimiento.esperarSinEscrituras(30); // la restauración nunca se cuenta a sí misma
+  }
 });
 
 test("si NO hay conexión viva, restaurar sí recupera la del respaldo (servidor nuevo)", async () => {

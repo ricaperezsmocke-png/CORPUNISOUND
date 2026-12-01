@@ -90,6 +90,16 @@ const COLECCIONES_RESPALDADAS = [
  */
 const CREDENCIALES_A_CONSERVAR = { drive: "cuenta", ml: "cuenta" };
 
+/**
+ * Control de cuentas tras restaurar: el MÁXIMO entre el vivo y el de la foto (ver combinarControles en usuarios.js).
+ * Ni el contador de números ni el corte de sesiones retroceden con una foto vieja, y una base recién levantada no
+ * borra el contador histórico que trae la foto. La reconciliación de después sube la generación.
+ */
+function unirControlCuentas(destino, vivo) {
+  if (!destino.admin || typeof destino.admin !== "object") return;
+  destino.admin.control_cuentas = require("./usuarios").combinarControles(vivo, destino.admin.control_cuentas);
+}
+
 /** Sin respaldo en este tiempo, la pantalla se pone roja. Dos horas y no una:
  *  el ciclo es de una hora y un reintento no debe pintar alarma. */
 const MINUTOS_PARA_ALERTA = 120;
@@ -605,7 +615,7 @@ function resultadoVentaWeb(manifiestoAplicado) {
 
 async function restaurar(DB, drive, {
   copiaId, llave, clave, confirmacion, usuario = null, permisos = null,
-  env = process.env, alTerminar = null,
+  env = process.env, alTerminar = null, esperaEscriturasMs = 30000,
 } = {}) {
   // Candado 0 — alcance, DENTRO del módulo (restricción global #5). La ruta ya
   // lleva `requiereAlcanceGlobal`, y aun así este chequeo va aquí: exactamente
@@ -705,6 +715,10 @@ async function restaurar(DB, drive, {
     );
 
     try {
+      // Con el bloqueo ya puesto, se espera a las escrituras que habían entrado antes (ver mantenimiento.js):
+      // así terminan sobre la base actual, quedan dentro del respaldo previo y ninguna escribe sobre la restaurada.
+      await mantenimiento.esperarSinEscrituras(esperaEscriturasMs);
+
       // La red de seguridad. Si esto falla, NO se restaura: mejor no restaurar que
       // restaurar sin poder deshacerlo.
       let pre;
@@ -732,6 +746,8 @@ async function restaurar(DB, drive, {
         for (const [coleccion, campo] of Object.entries(CREDENCIALES_A_CONSERVAR)) {
           if (DB[coleccion]?.[campo]) siguiente[coleccion][campo] = DB[coleccion][campo];
         }
+        siguiente.admin = { ...siguiente.admin };
+        unirControlCuentas(siguiente, DB.admin?.control_cuentas);
         const reparaciones = alTerminar?.(siguiente)?.reparaciones || [];
         pushMovimiento(siguiente, copia.id, 'restauracion',
           `Restaurado al estado del ${copia.fecha} ${copia.hora_local}. ${comparacion.resumen} Respaldo previo: ${pre.nombre_archivo}`, usuario);
@@ -760,6 +776,7 @@ async function restaurar(DB, drive, {
       // porque sin Drive el sistema deja de respaldarse Y el pre_restauracion
       // que acaba de crearse se vuelve inalcanzable.
       const credencialesVivas = {};
+      const controlVivo = structuredClone(DB.admin?.control_cuentas ?? null);
       for (const [coleccion, campo] of Object.entries(CREDENCIALES_A_CONSERVAR)) {
         const viva = DB[coleccion]?.[campo];
         if (viva) credencialesVivas[coleccion] = viva;
@@ -781,6 +798,7 @@ async function restaurar(DB, drive, {
           if (!DB[coleccion] || typeof DB[coleccion] !== "object") DB[coleccion] = {};
           DB[coleccion][CREDENCIALES_A_CONSERVAR[coleccion]] = viva;
         }
+        unirControlCuentas(DB, controlVivo);
 
         // Se inyectan desde server.js para no acoplar este módulo a roles.js.
         // Lo que la reconciliación haya tenido que REPARAR viaja de vuelta: una

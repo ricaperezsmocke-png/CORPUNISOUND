@@ -35,6 +35,12 @@ const { nuevoEstadoTareasVenta } = require("./gerenteVentas");
 const { repararCajas } = require("./cajas");
 
 function reconciliarTrasRestaurar(db) {
+  // PRIMERO, antes de cualquier reparación que pudiera fallar: corte de sesiones y números de cuenta. El control
+  // llega vivo (respaldos.js lo conserva); se suben la generación y el máximo con las cuentas restauradas.
+  const { prepararControlCuentas } = require("./usuarios");
+  if (db.admin.control_cuentas) db.admin.control_cuentas = { ...db.admin.control_cuentas };
+  prepararControlCuentas(db);
+  db.admin.control_cuentas.generacion_sesiones += 1;
   db.pos.sucursales = reconciliarSucursalesCedis(db.pos.sucursales);
   reconciliarRoles(db);
 

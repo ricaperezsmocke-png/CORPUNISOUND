@@ -35,9 +35,14 @@ async function verificarPassword(passwordPlano, hash) {
   return bcrypt.compare(passwordPlano, hash);
 }
 
+// La sesión lleva el SELLO de la cuenta (aleatorio, ver prepararControlCuentas en usuarios.js): el número solo no
+// basta para saber que sigue siendo la MISMA cuenta (antes de 2026-11-30 los números se reciclaban, y las cuentas
+// antiguas no tienen fecha de alta que las distinga).
+// También lleva la generación de sesiones vigente: una restauración la sube y deja fuera a todas las anteriores.
 function firmarToken(usuario) {
   return jwt.sign(
-    { id: usuario.id, nombre: usuario.nombre, rol_id: usuario.rol_id, sucursal_id: usuario.sucursal_id },
+    { id: usuario.id, nombre: usuario.nombre, rol_id: usuario.rol_id, sucursal_id: usuario.sucursal_id,
+      sello: usuario.sello ?? null, gen: generacionVigente() },
     JWT_SECRET,
     { expiresIn: EXPIRA_EN }
   );
@@ -82,49 +87,76 @@ function sesionesValidasDesde() {
 let revisarCuenta = null;
 function configurarRevisionDeCuenta(fn) { revisarCuenta = fn; }
 
+/**
+ * Control de cuentas del DB (ver prepararControlCuentas en usuarios.js). Lo inyecta server.js. Vive en el DB y no
+ * en memoria: un reinicio con JWT_SECRET fijo ya no revive las sesiones que una restauración cortó, y la
+ * restauración lo conserva vivo, así que una foto vieja tampoco lo hace retroceder.
+ */
+let leerControl = () => null;
+// Entero positivo, como número o como texto de dígitos ("9"): regla 4 del proyecto, los ids pueden llegar en texto.
+const idDeSesionValido = (id) => (typeof id === "number" || (typeof id === "string" && /^[1-9]\d*$/.test(id)))
+  && Number.isSafeInteger(Number(id)) && Number(id) > 0;
+function configurarControlDeSesiones(fn) { leerControl = fn; }
+function generacionVigente() {
+  const g = leerControl()?.generacion_sesiones;
+  return Number.isSafeInteger(g) && g >= 0 ? g : 0;
+}
+
+/**
+ * Revisa una sesión completa: firma, corte por restauración, cuenta viva y activa, y que sea la MISMA cuenta.
+ * La usan `requiereLogin` y cualquier ruta que lea el token por su cuenta: nadie debe confiar en la firma sola.
+ * Devuelve { ok: true, datos } con el rol refrescado desde la cuenta viva, o { ok: false, status, error }.
+ */
+function revisarSesion(token) {
+  if (!token) return { ok: false, status: 401, error: "No autenticado" };
+  let datos;
+  try {
+    datos = verificarToken(token);
+  } catch {
+    return { ok: false, status: 401, error: "Sesión inválida o expirada" };
+  }
+  // `iat` viene en segundos. Se compara con el corte redondeado hacia abajo al
+  // segundo para no rechazar por error un token emitido en el mismo segundo.
+  if (sesionesValidasDesdeMs && Number(datos.iat) * 1000 < Math.floor(sesionesValidasDesdeMs / 1000) * 1000) {
+    return { ok: false, status: 401, error: "Se restauró un respaldo del sistema. Vuelve a iniciar sesión." };
+  }
+  /**
+   * El token dura 12 horas: sin esta consulta, desactivar a una persona NO la sacaba del sistema (comprobado: su
+   * sesión seguía abriendo productos, ventas y clientes). Se consulta la cuenta VIVA en cada petición; es una
+   * búsqueda en un arreglo de unas decenas de usuarios en memoria. Y se refresca el `rol_id`: el token lo lleva
+   * congelado y los ids de rol se reciclan, así que podía despertar con los permisos de otro rol.
+   */
+  // Sesión de otra generación: hubo una restauración después de que se emitió. Comparación exacta, sin segundos.
+  // Una sesión sin generación o sin sello se emitió antes de 2026-11-30 y no hay forma de saber a qué
+  // cuenta pertenece (los números se reciclaban): se pide volver a entrar. Al publicar, todos entran de nuevo una vez.
+  if (!Object.hasOwn(datos, "gen") || !Object.hasOwn(datos, "sello") || !idDeSesionValido(datos.id)) {
+    return { ok: false, status: 401, error: "Tu sesión es de una versión anterior del sistema. Vuelve a iniciar sesión." };
+  }
+  if (datos.gen !== generacionVigente()) {
+    return { ok: false, status: 401, error: "Se restauró un respaldo del sistema. Vuelve a iniciar sesión." };
+  }
+  if (revisarCuenta) {
+    const cuenta = revisarCuenta(datos.id);
+    if (!cuenta) return { ok: false, status: 401, error: "Tu cuenta ya no está activa. Habla con quien administra el sistema." };
+    // Misma cuenta, no solo mismo número.
+    if ((cuenta.sello ?? null) !== datos.sello) {
+      return { ok: false, status: 401, error: "Tu sesión pertenece a una cuenta que ya no existe. Vuelve a iniciar sesión." };
+    }
+    // Se refresca SOLO el rol. La sucursal NO: el login firma el registro del usuario, así que la del token ya es
+    // la de la base; sobrescribirla abriría la puerta a romper el alcance por sorpresa.
+    datos.rol_id = cuenta.rol_id;
+  }
+  return { ok: true, datos };
+}
+
 function requiereLogin(req, res, next) {
   const header = req.headers.authorization || "";
   const token = header.startsWith("Bearer ") ? header.slice(7) : null;
   if (!token) return res.status(401).json({ error: "No autenticado" });
-  try {
-    const datos = verificarToken(token);
-    // `iat` viene en segundos. Se compara con el corte redondeado hacia abajo al
-    // segundo para no rechazar por error un token emitido en el mismo segundo.
-    if (sesionesValidasDesdeMs && Number(datos.iat) * 1000 < Math.floor(sesionesValidasDesdeMs / 1000) * 1000) {
-      return res.status(401).json({
-        error: "Se restauró un respaldo del sistema. Vuelve a iniciar sesión.",
-      });
-    }
-    /**
-     * El token dura 12 horas, así que hasta aquí desactivar a una persona NO la
-     * sacaba del sistema: comprobado, su sesión seguía abriendo productos,
-     * ventas y clientes. Se corre a alguien enojado a las 9 de la mañana y
-     * hasta las 9 de la noche podía seguir entrando desde su casa.
-     *
-     * Se consulta el estado VIVO en cada petición. Es una búsqueda en un
-     * arreglo de unas decenas de usuarios que ya está en memoria: no se nota.
-     *
-     * Y de paso se refrescan `rol_id` y `sucursal_id` desde el DB. El token los
-     * lleva congelados, así que cambiarle el rol a alguien no surtía efecto
-     * hasta que volviera a entrar — y como los ids de rol se reciclan, podía
-     * despertar con los permisos de otro rol. Es el mismo defecto que ya se
-     * había visto al restaurar un respaldo.
-     */
-    if (revisarCuenta) {
-      const cuenta = revisarCuenta(datos.id);
-      if (!cuenta) {
-        return res.status(401).json({ error: "Tu cuenta ya no está activa. Habla con quien administra el sistema." });
-      }
-      // Se refresca SOLO el rol. La sucursal NO: el login firma el registro del
-      // usuario, así que la del token ya es la de la base — sobrescribirla no
-      // aportaría nada y sí abriría la puerta a romper el alcance por sorpresa.
-      datos.rol_id = cuenta.rol_id;
-    }
-    req.usuarioToken = datos;
-    next();
-  } catch {
-    return res.status(401).json({ error: "Sesión inválida o expirada" });
-  }
+  const sesion = revisarSesion(token);
+  if (!sesion.ok) return res.status(sesion.status).json({ error: sesion.error });
+  req.usuarioToken = sesion.datos;
+  return next();
 }
 
 /**
@@ -359,7 +391,7 @@ function mensajePorMotivoUbicacion(motivo) {
 module.exports = {
   hashearPassword, verificarPassword, firmarToken, verificarToken, requiereLogin, requierePermiso,
   requiereAlcanceGlobal, invalidarSesionesAnterioresA, sesionesValidasDesde,
-  configurarRevisionDeCuenta,
+  configurarRevisionDeCuenta, configurarControlDeSesiones, revisarSesion,
   alcanceSucursal, filtrarPorSucursal, dentroDeAlcance,
   sucursalDeEscritura, sucursalDelFormulario,
   distanciaMetros, RADIO_TOLERANCIA_METROS, validarUbicacionLogin, mensajePorMotivoUbicacion,

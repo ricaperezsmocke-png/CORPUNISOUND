@@ -50,12 +50,94 @@ function usuariosQueChocanAlNormalizar(DB) {
     .map(([clave, usuarios]) => ({ clave, usuarios }));
 }
 
-function siguienteId(lista) {
-  return lista.length ? Math.max(...lista.map((x) => x.id)) + 1 : 1;
+/**
+ * Control de cuentas (`DB.admin.control_cuentas`), en un solo objeto que la restauración conserva VIVO:
+ * - `ultimo_id`: el número más alto que se ha dado. Una cuenta nueva NUNCA reutiliza el de una borrada: antes era
+ *   "el más alto + 1", y al borrar la más reciente la siguiente heredaba su número —y con él la sesión abierta de
+ *   la borrada y su rastro en ventas y bitácoras—.
+ * - `generacion_sesiones`: sube con cada restauración; una sesión de otra generación ya no vale.
+ */
+const idNumerico = (id) => (typeof id === "string" && /^[1-9]\d*$/.test(id) ? Number(id) : id);
+const maximoId = (DB) => Math.max(0, ...DB.admin.usuarios.map((u) => (Number.isSafeInteger(u.id) ? u.id : 0)));
+
+/** Lo corre el arranque y la restauración, antes de cualquier operación. Devuelve true si cambió algo (guardar). */
+function prepararControlCuentas(DB) {
+  const antes = JSON.stringify([DB.admin.control_cuentas, DB.admin.usuarios.map((u) => [u.id, u.sello])]);
+  // Un número guardado como texto ("40") no coincide con ninguna sesión: se normaliza si no choca con otra cuenta.
+  const numeros = new Set(DB.admin.usuarios.filter((u) => Number.isSafeInteger(u.id)).map((u) => u.id));
+  for (const u of DB.admin.usuarios) {
+    const n = idNumerico(u.id);
+    if (n === u.id) continue;
+    if (Number.isSafeInteger(n) && !numeros.has(n)) {
+      u.id = n;
+      numeros.add(n);
+    } else {
+      console.error(`[cuentas] La cuenta "${u.usuario}" tiene un número inválido o repetido (${u.id}); no podrá entrar.`);
+    }
+  }
+  // Sello: identifica a la cuenta EXACTA. Las cuentas antiguas no tienen fecha de alta (null para todas), así que
+  // la fecha no distinguía dos cuentas que compartieran número; el sello es aleatorio y no se repite.
+  for (const u of DB.admin.usuarios) if (!selloValido(u.sello)) u.sello = nuevoSello();
+  const c = DB.admin.control_cuentas && typeof DB.admin.control_cuentas === "object" ? DB.admin.control_cuentas : {};
+  DB.admin.control_cuentas = combinarControles(c, { ultimo_id: Number(DB.admin.ultimo_usuario_id) }, { ultimo_id: maximoId(DB) });
+  delete DB.admin.ultimo_usuario_id; // contador de una versión previa de este arreglo: ya quedó sumado arriba
+  DB.admin.control_cuentas.generacion_sesiones = entero(c.generacion_sesiones) ?? 0;
+  return antes !== JSON.stringify([DB.admin.control_cuentas, DB.admin.usuarios.map((u) => [u.id, u.sello])]);
+}
+
+const entero = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : null);
+const nuevoSello = () => require("crypto").randomUUID();
+const selloValido = (s) => typeof s === "string" && s.length >= 16;
+
+/**
+ * Une varios controles tomando SIEMPRE el máximo: el contador de números y la generación de sesiones nunca
+ * retroceden. La restauración lo usa con el control vivo y el de la foto (una foto vieja trae un contador menor;
+ * una base recién levantada trae uno menor que el de la foto).
+ */
+function combinarControles(...controles) {
+  const max = (campo) => Math.max(0, ...controles.map((c) => entero(c?.[campo]) ?? 0));
+  return { ultimo_id: max("ultimo_id"), generacion_sesiones: max("generacion_sesiones") };
+}
+
+/**
+ * La cuenta viva que respalda una sesión, o null. La usa la revisión de cada petición (server.js). Si dos cuentas
+ * comparten número (una guardada como texto), ninguna vale: no se sabe a cuál pertenece la sesión.
+ */
+function cuentaParaSesion(DB, usuarioId) {
+  const mismas = (DB.admin.usuarios || []).filter((u) => Number(u.id) === Number(usuarioId));
+  const cuenta = mismas.length === 1 && mismas[0].id === Number(usuarioId) ? mismas[0] : null;
+  if (!cuenta || cuenta.activo === false) return null;
+  return { rol_id: cuenta.rol_id, sello: cuenta.sello ?? null };
+}
+
+/**
+ * Una operación que esperó (el cálculo de la contraseña tarda a propósito) no debe escribir sobre una base que
+ * cambió en medio: si se restauró un respaldo, la generación subió, o la cuenta de quien la pidió ya no es la misma.
+ * Se rechaza y se pide repetir; sin esto, el alta quedaba firmada por una persona que en la base nueva es otra.
+ */
+function exigirMismaBase(DB, autor) {
+  if (!autor || !Object.hasOwn(autor, "gen")) return;
+  const vigente = DB.admin.control_cuentas?.generacion_sesiones ?? 0;
+  if (autor.gen !== vigente || cuentaParaSesion(DB, autor.id)?.sello !== (autor.sello ?? null)) {
+    throw new Error("El sistema se restauró mientras se guardaba. Vuelve a iniciar sesión e intenta de nuevo.");
+  }
+}
+
+function anotarMaximo(DB) {
+  if (!DB.admin.control_cuentas) prepararControlCuentas(DB);
+  const c = DB.admin.control_cuentas;
+  c.ultimo_id = Math.max(Number.isSafeInteger(c.ultimo_id) ? c.ultimo_id : 0, maximoId(DB));
+  return c;
+}
+
+function siguienteIdUsuario(DB) {
+  const c = anotarMaximo(DB);
+  c.ultimo_id += 1;
+  return c.ultimo_id;
 }
 
 function listarUsuarios(DB) {
-  return DB.admin.usuarios.map(({ password_hash, ...resto }) => resto);
+  return DB.admin.usuarios.map(({ password_hash, sello, ...resto }) => resto);
 }
 
 /**
@@ -135,6 +217,7 @@ async function crearUsuario(DB, datos, autor = null) {
    * duplicados de Gastos.
    */
   const hash = await hashearPassword(datos.password);
+  exigirMismaBase(DB, autor);
 
   if (!(DB.pos?.sucursales || []).some((s) => Number(s.id) === (Number(datos.sucursal_id) || 1))) {
     throw new Error("La sucursal asignada no existe");
@@ -146,7 +229,7 @@ async function crearUsuario(DB, datos, autor = null) {
   if (DB.admin.usuarios.some((u) => normalizarUsuario(u.usuario) === normalizarUsuario(datos.usuario))) throw new Error("Ese nombre de usuario ya existe");
 
   const nuevo = {
-    id: siguienteId(DB.admin.usuarios),
+    id: siguienteIdUsuario(DB),
     nombre: datos.nombre.trim(),
     usuario: datos.usuario.trim(),
     password_hash: hash,
@@ -161,16 +244,22 @@ async function crearUsuario(DB, datos, autor = null) {
     creado_por_id: autor?.id ?? null,
     creado_por_nombre: autor?.nombre ?? null,
     creado_en: new Date().toISOString(),
+    sello: nuevoSello(),
   };
   DB.admin.usuarios.push(nuevo);
-  const { password_hash, ...sinPassword } = nuevo;
+  const { password_hash, sello, ...sinPassword } = nuevo;
   return sinPassword;
 }
 
-async function actualizarUsuario(DB, id, datos) {
+async function actualizarUsuario(DB, id, datos, autor = null) {
+  if (datos.password && datos.password.length < 6) throw new Error("La contraseña debe tener al menos 6 caracteres");
+  // La contraseña se calcula ANTES de ubicar la cuenta: antes se ubicaba, se esperaba el cálculo y se escribía en el
+  // registro ubicado; si en medio se restauraba un respaldo, el cambio caía en el registro viejo y se perdía sin
+  // avisar. De aquí al final no hay ningún `await`.
+  const hashNuevo = datos.password ? await hashearPassword(datos.password) : null;
+  exigirMismaBase(DB, autor);
   const idx = DB.admin.usuarios.findIndex((u) => u.id === Number(id));
   if (idx === -1) throw new Error("Usuario no encontrado");
-  if (datos.password && datos.password.length < 6) throw new Error("La contraseña debe tener al menos 6 caracteres");
 
   // El vendedor se valida contra la sucursal QUE VA A QUEDAR, no la anterior:
   // si se mueve la cuenta de tienda y de vendedor en la misma edición, lo que
@@ -208,10 +297,8 @@ async function actualizarUsuario(DB, id, datos) {
             : (DB.admin.usuarios[idx].vendedor_id ?? null)),
     activo: datos.activo !== undefined ? !!datos.activo : DB.admin.usuarios[idx].activo,
   };
-  if (datos.password) {
-    DB.admin.usuarios[idx].password_hash = await hashearPassword(datos.password);
-  }
-  const { password_hash, ...sinPassword } = DB.admin.usuarios[idx];
+  if (hashNuevo) DB.admin.usuarios[idx].password_hash = hashNuevo;
+  const { password_hash, sello, ...sinPassword } = DB.admin.usuarios[idx];
   return sinPassword;
 }
 
@@ -222,6 +309,7 @@ function esAccionSobreSiMismo(idObjetivo, idSolicitante) {
 function eliminarUsuario(DB, id) {
   const idx = DB.admin.usuarios.findIndex((u) => u.id === Number(id));
   if (idx === -1) throw new Error("Usuario no encontrado");
+  anotarMaximo(DB); // el número de la cuenta borrada queda apartado para siempre
   DB.admin.usuarios.splice(idx, 1);
   return { ok: true };
 }
@@ -240,6 +328,7 @@ async function iniciarSesion(DB, usuario, password) {
 
 module.exports = {
   validarVendedorId,
-  listarUsuarios, crearUsuario, actualizarUsuario, eliminarUsuario,
+  listarUsuarios, crearUsuario, actualizarUsuario, eliminarUsuario, prepararControlCuentas, combinarControles,
+  cuentaParaSesion,
   esAccionSobreSiMismo, iniciarSesion, normalizarUsuario, usuariosQueChocanAlNormalizar,
 };

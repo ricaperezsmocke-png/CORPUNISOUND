@@ -69,7 +69,11 @@ const {
 } = require("./objetivosActividades");
 const { listarVendedores, crearVendedor, actualizarVendedor, desactivarVendedor, estaActivo } = require("./vendedores");
 const { validarSistemaDePermisos } = require("./validarPermisos");
-const { requiereLogin, requierePermiso, requiereAlcanceGlobal, firmarToken, verificarToken, alcanceSucursal, dentroDeAlcance, sucursalDeEscritura, sucursalDelFormulario, validarUbicacionLogin, mensajePorMotivoUbicacion, invalidarSesionesAnterioresA, configurarRevisionDeCuenta } = require("./auth");
+const {
+  requiereLogin, requierePermiso, requiereAlcanceGlobal, firmarToken, revisarSesion, alcanceSucursal, dentroDeAlcance,
+  sucursalDeEscritura, sucursalDelFormulario, validarUbicacionLogin, mensajePorMotivoUbicacion, invalidarSesionesAnterioresA,
+  configurarRevisionDeCuenta, configurarControlDeSesiones,
+} = require("./auth");
 const { consultarModulo, tablasConsultables } = require("./consultarModulo");
 const { listarRoles, obtenerRol, permisosDeRol, crearRol, actualizarRol, eliminarRol, clonarRol, sembrarRolesIniciales, reconciliarRoles } = require("./roles");
 const { sembrarCategoriasGastos } = require("./gastosCategorias");
@@ -383,6 +387,10 @@ if (estadoGuardado) {
   console.log("✅ Datos restaurados desde almacenamiento persistente");
 }
 
+// Control de cuentas ANTES de aceptar cualquier petición: números de cuenta que nunca se reciclan y corte de
+// sesiones guardado en el DB (ver prepararControlCuentas en usuarios.js y revisarSesion en auth.js).
+if (require("./usuarios").prepararControlCuentas(DB)) guardar(DB);
+
 // Una base anterior a Radar no trae este módulo; una copia intermedia puede
 // traer arreglos sin contadores o registros anteriores con campos faltantes.
 // Se preserva lo existente y solo se completan valores defensivos.
@@ -665,11 +673,8 @@ const resolverPermisosDeRol = (rolId) => permisosDeRol(DB, rolId);
 
 // Desactivar o borrar una cuenta corta su sesión en la siguiente petición, en
 // vez de dejarla viva hasta 12 h. Ver requiereLogin en auth.js.
-configurarRevisionDeCuenta((usuarioId) => {
-  const cuenta = (DB.admin.usuarios || []).find((u) => u.id === Number(usuarioId));
-  if (!cuenta || cuenta.activo === false) return null;
-  return { rol_id: cuenta.rol_id };
-});
+configurarControlDeSesiones(() => DB.admin.control_cuentas);
+configurarRevisionDeCuenta((usuarioId) => require("./usuarios").cuentaParaSesion(DB, usuarioId));
 
 /**
  * Aviso de arranque: Gerencia de Ventas invisible para todo el mundo.
@@ -758,8 +763,11 @@ app.use((req, res, next) => {
  */
 const METODOS_QUE_ESCRIBEN = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
+// Cada escritura que pasa queda contada hasta que su manejador responde, para que la restauración la espere
+// (ver contarEscritura y esperarSinEscrituras en mantenimiento.js).
+
 app.use((req, res, next) => {
-  if (!mantenimiento.estaActivo() || !METODOS_QUE_ESCRIBEN.has(req.method)) return next();
+  if (!mantenimiento.estaActivo() || !METODOS_QUE_ESCRIBEN.has(req.method)) return mantenimiento.contarEscritura(req, res, next);
   const info = mantenimiento.estado();
   return res.status(503).json({
     error:
@@ -1564,7 +1572,8 @@ app.post("/api/usuarios", requiereLogin, requierePermiso("dar_alta_personal", re
       if (daDeMas) return res.status(403).json({ error: "No puedes dar de alta con ese rol" });
       datos = { ...datos, rol_id: rolId, sucursal_id: suya };
     }
-    const autor = { id: req.usuarioToken.id, nombre: req.usuarioToken.nombre };
+    const { id, nombre, sello, gen } = req.usuarioToken;
+    const autor = { id, nombre, sello, gen };
     res.json(await crearUsuario(DB, datos, autor));
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
@@ -1575,7 +1584,8 @@ app.put("/api/usuarios/:id", requiereLogin, requierePermiso("administrar_roles",
     if (req.body.activo !== undefined && !req.body.activo && esAccionSobreSiMismo(req.params.id, req.usuarioToken.id)) {
       throw new Error("No puedes desactivarte a ti mismo mientras tienes la sesión abierta");
     }
-    res.json(await actualizarUsuario(DB, req.params.id, req.body));
+    const { id, sello, gen } = req.usuarioToken;
+    res.json(await actualizarUsuario(DB, req.params.id, req.body, { id, sello, gen }));
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 
@@ -1837,12 +1847,10 @@ app.get("/api/sucursales", (req, res) => {
   const header = req.headers.authorization || "";
   const token = header.startsWith("Bearer ") ? header.slice(7) : null;
   let puedeVerUbicacion = false;
-  if (token) {
-    try {
-      const payload = verificarToken(token);
-      puedeVerUbicacion = resolverPermisosDeRol(payload.rol_id).includes("administrar_roles");
-    } catch { /* token inválido o ausente: se trata como no autenticado */ }
-  }
+  // La sesión se revisa completa (cuenta viva, activa, la misma, corte por restauración), no solo su firma: una
+  // cuenta desactivada con el token aún vigente seguía viendo la ubicación GPS de las tiendas.
+  const sesion = token ? revisarSesion(token) : null;
+  if (sesion?.ok) puedeVerUbicacion = resolverPermisosDeRol(sesion.datos.rol_id).includes("administrar_roles");
   if (puedeVerUbicacion) return res.json(DB.pos.sucursales);
   res.json(DB.pos.sucursales.map(({ lat, lng, fecha_alta, creada_por, ubicacion_historial, ...resto }) => resto));
 });
@@ -3417,6 +3425,10 @@ app.post("/api/respaldos/:id/restaurar", requiereLogin, requierePermiso("restaur
     // Drive caído no son un ataque, y contarlos dejaría a Victor fuera de su
     // propio botón justo el día que lo necesita.
     if (/clave de restauración/i.test(e.message)) registrarFallo(intentosRestauracion, usuario);
+    // Si la base SÍ se reemplazó y falló después, se cortan las sesiones de este proceso: la generación subió en
+    // memoria pero no se guardó. Este corte también vive en memoria; tras un reinicio vuelve la base anterior
+    // completa, y sus sesiones corresponden a esa misma base.
+    if (/base SI se reemplazó/.test(e.message)) invalidarSesionesAnterioresA(Date.now());
     res.status(400).json({ error: e.message });
   }
 });
