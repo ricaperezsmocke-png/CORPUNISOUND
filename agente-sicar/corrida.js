@@ -39,6 +39,8 @@ function agregar(lote, elemento) {
   if (elemento.proveedor) (lote.proveedores ??= []).push(elemento.proveedor);
   // La fila nunca es null (su existencia sí puede serlo: artículo que dejó de ser vigente).
   if (elemento.existencia) (lote.existencias ??= []).push(elemento.existencia);
+  // Aviso de vida (venta en línea E2): solo el último elemento de una vuelta completa de existencias lo trae.
+  if (elemento.aviso_vida) lote.existencias_comparadas_en = elemento.aviso_vida;
   if (elemento.corte) (lote.cortes ??= []).push(elemento.corte);
   // Va en el mismo lote que la tumba excluida de su venta: el servidor la acepta solo así. elementos() solo la produce
   // con el interruptor mostrador === true.
@@ -55,10 +57,12 @@ function sinIdsRepetidos(filas) {
 }
 const vacio = lote => !lote.clientes.length && !lote.ventas.length && !lote.articulos?.length && !lote.proveedores?.length
   && !lote.existencias?.length && !lote.cortes?.length && !lote.mostrador?.length && !lote.traspasos?.length
-  && !lote.traspasos_omitidos?.length && !lote.compras?.length && !lote.compras_omitidas?.length;
+  && !lote.traspasos_omitidos?.length && !lote.compras?.length && !lote.compras_omitidas?.length
+  && lote.existencias_comparadas_en === undefined;
 // Solo un lote de existencias, cortes y/o traspasos (validos u omitidos) se puede descartar; nunca uno que traiga clientes, ventas, artículos,
 // proveedores o mostrador (la carga de mostrador mueve su cursor solo al confirmar, pero sus ventas sí cuentan).
-const descartable = lote => (!!lote.existencias?.length || !!lote.cortes?.length || !!lote.traspasos?.length
+const descartable = lote => (!!lote.existencias?.length || lote.existencias_comparadas_en !== undefined
+  || !!lote.cortes?.length || !!lote.traspasos?.length
   || !!lote.traspasos_omitidos?.length || !!lote.compras?.length || !!lote.compras_omitidas?.length)
   && !lote.clientes?.length
   && !lote.ventas?.length && !lote.articulos?.length && !lote.proveedores?.length && !lote.mostrador?.length;
@@ -408,6 +412,8 @@ async function ejecutar(archivo, config, deps) {
           if (!actuales.has(existencia.art_id)) actuales.set(existencia.art_id, existencia.existencia);
         }
       }
+      // Vuelta completa leída: este es el instante del aviso de vida (solo con el interruptor; un servidor viejo lo rechaza).
+      const aviso = config.aviso_de_vida === true ? new Date(reloj()).toISOString() : null;
       const confirmadas = estado.existencias;
       const items = [...actuales].filter(([art_id, valor]) => completa || confirmadas[art_id] !== valor)
         .map(([art_id, existencia]) => ({ art_id, existencia }));
@@ -416,7 +422,10 @@ async function ejecutar(archivo, config, deps) {
       const bajas = Object.keys(confirmadas).filter(art_id => !actuales.has(art_id) && !omitidas.has(art_id))
         .sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : 1));
       items.push(...bajas.map(art_id => ({ art_id, existencia: null })));
-      if (!items.length && !completa) return true;
+      if (!items.length && !completa) {
+        // Sin cambios: con aviso de vida se manda un lote que solo dice «comparé todo a esta hora».
+        return aviso ? transmitir([{ aviso_vida: aviso }], {}, 'incremental') : true;
+      }
       // Un tramo = un lote: transmitir() aplica sus cambios solo cuando el servidor confirma el último grupo de la llamada,
       // así el mapa local nunca guarda algo que el servidor no recibió.
       let mapa = { ...confirmadas };
@@ -429,7 +438,9 @@ async function ejecutar(archivo, config, deps) {
         }
         const ultimo = i + EXISTENCIAS_POR_LOTE >= items.length;
         const cambios = { existencias: mapa, ...(ultimo && completa ? { existencias_dia: hoy } : {}) };
-        if (!await transmitir(tramo.map(existencia => ({ existencia })), cambios, 'incremental')) return false;
+        const elementos = tramo.map(existencia => ({ existencia }));
+        if (ultimo && aviso) elementos.push({ aviso_vida: aviso });
+        if (!await transmitir(elementos, cambios, 'incremental')) return false;
       }
       return true;
     }

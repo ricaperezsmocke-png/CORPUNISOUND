@@ -56,6 +56,8 @@ async function leerConfiguracion(archivo) {
   if (config.proveedores !== undefined && typeof config.proveedores !== 'boolean') throw new Error('CONFIGURACION_INVALIDA');
   // Y la de existencias (spec 2026-10-23): solo true la prende; un servidor viejo rechazaría la colección.
   if (config.existencias !== undefined && typeof config.existencias !== 'boolean') throw new Error('CONFIGURACION_INVALIDA');
+  // Aviso de vida de existencias (venta en línea E2): solo true lo prende; solo en CEDIS y con un servidor que ya lo acepte.
+  if (config.aviso_de_vida !== undefined && typeof config.aviso_de_vida !== 'boolean') throw new Error('CONFIGURACION_INVALIDA');
   // Y la de cortes de caja (plan E2): igual, solo true la prende.
   if (config.cortes !== undefined && typeof config.cortes !== 'boolean') throw new Error('CONFIGURACION_INVALIDA');
   // Y la de ventas de mostrador (público en general, Cinco Caminos P1): solo true la prende; un servidor viejo rechaza la

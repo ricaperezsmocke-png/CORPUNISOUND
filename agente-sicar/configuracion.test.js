@@ -373,3 +373,12 @@ test('--verificar sigue si la lectura de compras de prueba falla', async t => {
   assert.ok(salida.some(x => x.startsWith('Columnas de existencias')));
   assert.ok(salida.includes('Clientes con nombre: 0'));
 });
+test('el interruptor aviso_de_vida solo acepta true o false', async t => {
+  const { archivo, config } = await preparar(t);
+  assert.equal((await leerConfiguracion(archivo)).aviso_de_vida, undefined);
+  for (const [valor, acepta] of [[true, true], [false, true], ['true', false], [1, false], [null, false]]) {
+    await fs.writeFile(archivo, JSON.stringify({ ...config, aviso_de_vida: valor }));
+    if (acepta) assert.equal((await leerConfiguracion(archivo)).aviso_de_vida, valor);
+    else await assert.rejects(leerConfiguracion(archivo), /CONFIGURACION_INVALIDA/);
+  }
+});

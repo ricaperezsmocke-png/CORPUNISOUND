@@ -1966,3 +1966,60 @@ test('compras: renglon con art_id nulo viaja omitido ARTICULO_INVALIDO y la sigu
   assert.equal(estado.compras_cursor, '2');
   assert.equal(estado.detenido, null);
 });
+
+// Aviso de vida (venta en línea E2, Tarea 2): con aviso_de_vida, cada corrida que termina de leer TODAS las existencias
+// dice cuándo terminó, aunque no haya cambios. Sin el interruptor, el agente se comporta como siempre.
+const AVISO = { existencias: true, aviso_de_vida: true };
+const conAviso = p => p.lotes.filter(l => Object.hasOwn(l, 'existencias_comparadas_en'));
+test('aviso de vida: sin cambios manda un lote con solo existencias_comparadas_en', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-15', existencias: { 1: '3.0000' } });
+  p.deps.reloj = DE_DIA;
+  conExistencias(p, [existencia(1)]);
+  await ejecutar(p.archivo, AVISO, p.deps);
+  const avisos = conAviso(p);
+  assert.equal(avisos.length, 1);
+  assert.equal(avisos[0].existencias_comparadas_en, new Date(DE_DIA()).toISOString());
+  assert.equal(Object.hasOwn(avisos[0], 'existencias'), false, 'no inventa existencias');
+  assert.deepEqual((await cargar(p.archivo)).existencias, { 1: '3.0000' });
+});
+test('aviso de vida: con cambios en dos lotes, el aviso va solo en el ultimo', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-15' });
+  p.deps.reloj = DE_DIA;
+  conExistencias(p, Array.from({ length: 501 }, (_, i) => existencia(i + 1)));
+  await ejecutar(p.archivo, AVISO, p.deps);
+  assert.deepEqual(mandadas(p).map(l => l.length), [500, 1]);
+  const conExist = p.lotes.filter(l => l.existencias);
+  assert.deepEqual(conExist.map(l => Object.hasOwn(l, 'existencias_comparadas_en')), [false, true]);
+});
+test('aviso de vida: sin el interruptor ningun lote lo trae y sin cambios no se manda nada', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-15', existencias: { 1: '3.0000' } });
+  p.deps.reloj = DE_DIA;
+  conExistencias(p, [existencia(1)]);
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  assert.equal(p.lotes.length, 0);
+  await ejecutar(p.archivo, { existencias: true, aviso_de_vida: false }, p.deps);
+  assert.equal(conAviso(p).length, 0);
+});
+test('aviso de vida: si la lectura de existencias falla a media vuelta no se manda aviso', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-15' });
+  p.deps.reloj = DE_DIA;
+  conExistencias(p, []);
+  p.fuente.existencias = async cursor => {
+    if (cursor === '0') return Array.from({ length: 500 }, (_, i) => existencia(i + 1));
+    throw new Error('SICAR_CAIDO');
+  };
+  await ejecutar(p.archivo, AVISO, p.deps).catch(() => {});
+  assert.equal(conAviso(p).length, 0);
+});
+test('aviso de vida: un pendiente con solo el aviso se descarta con 503 y las ventas siguen', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', existencias: { 1: '3.0000' },
+    pendiente: pendienteDe({ existencias_comparadas_en: '2026-10-15T17:55:00.000Z' }) });
+  p.deps.reloj = DE_DIA;
+  p.fuente.ventas = async cursor => cursor === '0' ? { filas: [v], clientes: [c], detalles: [d] } : vacia();
+  const fetch = p.deps.fetch;
+  p.deps.fetch = async (...args) => Object.hasOwn(JSON.parse(args[1].body), 'existencias_comparadas_en')
+    ? { status: 503, json: async () => ({}) } : fetch(...args);
+  await ejecutar(p.archivo, {}, p.deps);
+  assert.equal(p.lotes.filter(l => l.ventas.length).length, 1, 'las ventas salen en la misma corrida');
+  assert.equal((await cargar(p.archivo)).pendiente, null);
+});
