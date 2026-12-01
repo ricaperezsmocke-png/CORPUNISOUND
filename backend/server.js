@@ -754,22 +754,11 @@ app.use((req, res, next) => {
  */
 const METODOS_QUE_ESCRIBEN = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
-// Cada escritura que pasa queda contada hasta que su respuesta termina (o se corta la conexión), para que la
-// restauración la espere (ver esperarSinEscrituras en mantenimiento.js). La propia restauración no se cuenta:
-// se esperaría a sí misma.
-const RUTA_RESTAURAR = /^\/api\/respaldos\/[^/]+\/restaurar\/?$/;
-function cuentaEscritura(req, res, next) {
-  if (!METODOS_QUE_ESCRIBEN.has(req.method) || RUTA_RESTAURAR.test(req.path)) return next();
-  mantenimiento.entraEscritura();
-  let salio = false;
-  const salir = () => { if (!salio) { salio = true; mantenimiento.saleEscritura(); } };
-  res.on("finish", salir);
-  res.on("close", salir);
-  return next();
-}
+// Cada escritura que pasa queda contada hasta que su manejador responde, para que la restauración la espere
+// (ver contarEscritura y esperarSinEscrituras en mantenimiento.js).
 
 app.use((req, res, next) => {
-  if (!mantenimiento.estaActivo() || !METODOS_QUE_ESCRIBEN.has(req.method)) return cuentaEscritura(req, res, next);
+  if (!mantenimiento.estaActivo() || !METODOS_QUE_ESCRIBEN.has(req.method)) return mantenimiento.contarEscritura(req, res, next);
   const info = mantenimiento.estado();
   return res.status(503).json({
     error:

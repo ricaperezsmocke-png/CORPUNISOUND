@@ -603,7 +603,7 @@ function compararConEstadoActual(DB, copia) {
  */
 async function restaurar(DB, drive, {
   copiaId, llave, clave, confirmacion, usuario = null, permisos = null,
-  env = process.env, alTerminar = null,
+  env = process.env, alTerminar = null, esperaEscriturasMs = 30000,
 } = {}) {
   // Candado 0 — alcance, DENTRO del módulo (restricción global #5). La ruta ya
   // lleva `requiereAlcanceGlobal`, y aun así este chequeo va aquí: exactamente
@@ -705,7 +705,7 @@ async function restaurar(DB, drive, {
     try {
       // Con el bloqueo ya puesto, se espera a las escrituras que habían entrado antes (ver mantenimiento.js):
       // así terminan sobre la base actual, quedan dentro del respaldo previo y ninguna escribe sobre la restaurada.
-      await mantenimiento.esperarSinEscrituras();
+      await mantenimiento.esperarSinEscrituras(esperaEscriturasMs);
 
       // La red de seguridad. Si esto falla, NO se restaura: mejor no restaurar que
       // restaurar sin poder deshacerlo.

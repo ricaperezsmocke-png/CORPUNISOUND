@@ -1036,15 +1036,40 @@ test("restaurar ESPERA a las escrituras que ya estaban en curso antes de tocar l
   assert.equal(mantenimiento.estaActivo(), false);
 });
 
-test("si las escrituras en curso no terminan a tiempo, la espera falla con un mensaje claro", async () => {
+test("si las escrituras en curso no terminan a tiempo, restaurar se cancela sin tocar nada y libera el bloqueo", async () => {
   const mantenimiento = require("./mantenimiento");
+  const { DB, drive, copia } = await conRespaldoListo();
+  DB.admin.marca_en_curso = "intacta";
+  const copiasAntes = DB.respaldos.copias.length;
   mantenimiento.entraEscritura();
   try {
-    await assert.rejects(mantenimiento.esperarSinEscrituras(30), /No se restauró nada/);
+    await assert.rejects(restaurar(DB, drive, {
+      copiaId: copia.id, llave: LLAVE, clave: ENV_OK.CLAVE_RESTAURACION,
+      confirmacion: PALABRA_CONFIRMACION,
+      usuario: { nombre: "Victor" }, permisos: PERMISOS_GLOBALES, env: ENV_OK, esperaEscriturasMs: 30,
+    }), /No se restauró nada/);
   } finally {
     mantenimiento.saleEscritura();
   }
-  await mantenimiento.esperarSinEscrituras(30); // sin pendientes resuelve de inmediato
+  assert.equal(DB.admin.marca_en_curso, "intacta", "La base no se tocó");
+  assert.equal(DB.respaldos.copias.length, copiasAntes, "No se creó respaldo previo");
+  assert.equal(mantenimiento.estaActivo(), false, "El bloqueo se liberó");
+});
+
+test("contarEscritura suelta la escritura cuando el manejador responde, no cuando se corta la conexión", async () => {
+  const mantenimiento = require("./mantenimiento");
+  const { EventEmitter } = require("node:events");
+  const res = Object.assign(new EventEmitter(), { end() { return this; } });
+  mantenimiento.contarEscritura({ method: "POST", path: "/api/usuarios/3/documentos" }, res, () => {});
+  res.emit("close"); // quien pidió se desconectó, pero el manejador sigue esperando a Drive
+  await assert.rejects(mantenimiento.esperarSinEscrituras(30), /No se restauró nada/);
+  res.end(); // el manejador terminó de escribir y respondió
+  await mantenimiento.esperarSinEscrituras(30);
+  res.end(); // responder dos veces no descuenta de más
+  for (const path of ["/api/respaldos/1/restaurar", "/API/RESPALDOS/1/RESTAURAR/"]) {
+    mantenimiento.contarEscritura({ method: "POST", path }, Object.assign(new EventEmitter(), { end() {} }), () => {});
+    await mantenimiento.esperarSinEscrituras(30); // la restauración nunca se cuenta a sí misma
+  }
 });
 
 test("si NO hay conexión viva, restaurar sí recupera la del respaldo (servidor nuevo)", async () => {

@@ -78,4 +78,27 @@ function esperarSinEscrituras(limiteMs = 30000) {
   });
 }
 
-module.exports = { activar, desactivar, estaActivo, estado, entraEscritura, saleEscritura, esperarSinEscrituras };
+const METODOS_QUE_ESCRIBEN = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+// La restauración no se cuenta: se esperaría a sí misma. Sin distinguir mayúsculas, como el ruteo de Express.
+const RUTA_RESTAURAR = /^\/api\/respaldos\/[^/]+\/restaurar\/?$/i;
+
+/**
+ * Middleware: cuenta la escritura hasta que el manejador RESPONDE (llama a `res.end`, que es lo último que hace
+ * después de escribir en la base). No se usa el cierre de la conexión: si quien pidió se desconecta, el manejador
+ * sigue corriendo y todavía puede escribir; soltarlo ahí dejaba pasar la restauración antes de tiempo.
+ */
+function contarEscritura(req, res, next) {
+  if (!METODOS_QUE_ESCRIBEN.has(req.method) || RUTA_RESTAURAR.test(req.path)) return next();
+  entraEscritura();
+  const endOriginal = res.end;
+  let salio = false;
+  res.end = function (...args) {
+    if (!salio) { salio = true; saleEscritura(); }
+    return endOriginal.apply(this, args);
+  };
+  return next();
+}
+
+module.exports = {
+  activar, desactivar, estaActivo, estado, entraEscritura, saleEscritura, esperarSinEscrituras, contarEscritura,
+};
