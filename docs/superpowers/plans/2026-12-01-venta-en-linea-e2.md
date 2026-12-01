@@ -44,6 +44,43 @@
 4. **Render reinicia a media escritura o dos ciclos se encimarían** → candado en base con vencimiento; un ciclo nunca corre dos veces a la vez. (Tarea 12.)
 5. **Respuesta de error de PrestaShop que trae la URL o el XML** → nunca llega al navegador, a la bitácora ni a Sentry; solo el código. (Tarea 4.)
 
+## Correcciones de la revisión independiente (1-dic) — obligatorias
+
+Revisión de un agente Claude independiente sobre d12a826. Claude verificó en código las marcadas ✔. Cada corrección manda
+sobre el texto original de su tarea.
+
+- **G1 (Tareas 7, 11) — ventas sin existencia.** Al dar de alta y en cada ciclo, `stock_available.out_of_stock = 0` y
+  `depends_on_stock = 0`; si se encuentran distintos, apagar el producto y aviso `VENTA_SIN_EXISTENCIA_PERMITIDA`. Prueba en
+  la Tarea 11. En la lista de Victor: "Permitir pedidos fuera de stock" = No en la configuración general de la tienda.
+- **G2 (Tareas 5, 11, 12) — interruptores que fallan abriendo.** Con `ps_activo` falso, ausente o ilegible, el ciclo pone en 0
+  y apaga todo lo mapeado que esté prendido (no "no hace nada"). `pausa` ausente o ilegible cuando ya hay productos mapeados
+  = pausa activa hasta que alguien reanude. Pruebas: restaurar una base sin `venta_web_config` apaga todo.
+- ✔ **M1 (Tarea 5) — respaldos.** `backend/sicarRespaldo.js` reconoce cada copia por su lista exacta (`TABLAS_15` …
+  `TABLAS_58`, `GENERACIONES`). Antes de agregar tablas, congelar la lista actual como su propia generación (con y sin
+  `TABLAS_LEADS`) y probar "una copia de hoy restaura".
+- ✔ **M2 (Tarea 9) — pedidos por producto, no por texto.** `normalizarClave` distingue mayúsculas a propósito
+  (`ventaEnLinea/identidad.js:3-5`): no cambiarla. Cada renglón de pedido se ata por `product_id` contra
+  `venta_web_ps_productos`; la `reference` es respaldo solo si coincide exacta. Quitar el caso "minúsculas" de la prueba. En
+  todo PUT, `reference` vuelve a ser la clave.
+- **M3 (Tarea 9) — pedidos viejos.** Leer TODOS los pedidos cuyo estado no libera (consulta ligera `display=[id,current_state]`
+  sin filtro de fecha, paginada) y luego sus renglones. Un pedido abierto nunca deja de apartar por antigüedad.
+- **M4 (Tarea 11) — precios por regla.** La llave también lee `specific_prices` y `combinations`. Producto mapeado con
+  precio específico, regla o combinaciones = apagado con aviso `PRECIO_POR_REGLA` / `TIENE_COMBINACIONES`.
+- **M5 (Tarea 11) — PUT.** Leer el producto en XML y devolver el mismo documento modificado (no JSON→XML). Corregir sección
+  solo cambia `id_category_default` y agrega esa sección si falta; nunca quita categorías puestas por la administradora.
+  Antes de prender `ps_activo`, prueba manual de PUT contra un producto de prueba en la tienda real (lista de Victor).
+- **M6 (Tarea 12) — candado.** Tope total del ciclo 8 minutos (al llegar, deja de escribir prendidos y sale); el candado se
+  renueva antes de cada escritura; lecturas por lotes con `filter[id]=[a|b|…]`.
+- ✔ **M7 (Tareas 1, 3) — reloj de CEDIS.** Hecho en la Tarea 1: se guarda `toISOString()` de `min(comparadas_en, recibido)`.
+- ✔ **M8 (nueva Tarea 2.1) — existencias omitidas.** `corrida.js` salta las que no sabe leer (`omitidas`) y el servidor
+  conserva el valor viejo, pero el aviso dice "todo comparado". Ver Tarea 2.1.
+- ✔ **M9 (Tarea 8) — mantenimiento.** `iniciarCiclo` recibe `mantenimiento` y no corre mientras `estaActivo()`.
+- **M10 (Tarea 7) — claves raras.** Claves con `|`, `[`, `]`, `%`, `,` o espacios internos no se dan de alta (aviso
+  `CLAVE_NO_PUBLICABLE`); el filtro va codificado en la URL y se confirma que la coincidencia sea exacta.
+- **Menores:** clasificación en conflicto o sin departamento ⇒ no se da de alta, aviso `SIN_SECCION` (Tarea 7); releer la
+  pausa antes de cada escritura que prenda (Tarea 11); reanudar usa el mismo permiso que pausar y queda en bitácora (decirlo
+  a Victor); `sicar_envios` crecerá ~105,000 filas/año con avisos: tarea aparte de poda, no bloquea.
+
 ---
 
 ## Parte 2a — aviso de vida, secciones y alta apagada (no prende nada)
@@ -93,6 +130,22 @@
 - [ ] **Step 3: Implement**: `vacio` cuenta `existencias_comparadas_en` como contenido; `descartable` lo acepta; en `mandarExistencias` tomar `terminada = new Date(reloj()).toISOString()` al salir del ciclo de lectura y ponerlo en el último tramo (o en un tramo vacío si `items` está vacío). Documentar el interruptor en LEEME: se prende solo en CEDIS y solo con un servidor que ya tenga la Tarea 1.
 - [ ] **Step 4: Run** los dos archivos — Expected: PASS.
 - [ ] **Step 5: Commit** `feat(agente-sicar): aviso de vida en cada corrida de existencias`
+
+### Task 2.1: Existencias omitidas en el aviso de vida
+
+**Files:** `agente-sicar/corrida.js`, `backend/sicarIngesta.js`, `backend/sicarRepositorio.js`; tests en
+`agente-sicar/corrida.test.js`, `agente-sicar/contrato.test.js`, `backend/sicarAvisoVida.test.js`.
+
+**Interfaces:**
+- Produces: campo opcional `existencias_omitidas` (arreglo de `art_id` texto, hasta 500, únicos) que solo viaja junto con
+  `existencias_comparadas_en`; columna `sicar_avisos_vida.omitidas_json TEXT NOT NULL DEFAULT '[]'` que se reemplaza con cada
+  aviso aceptado; `leerAvisoVida` devuelve también `omitidas: string[]`. Más de 500 omitidas ⇒ el agente no manda aviso
+  (CEDIS no fresca, falla cerrando).
+- La decisión (Tarea 10) trata un `art_id` de CEDIS en `omitidas` como `SIN_DATO_CEDIS`.
+
+- [ ] **Step 1: Tests**: el aviso lleva las omitidas de esa vuelta; sin omitidas va `[]`; 501 omitidas ⇒ sin aviso; el
+  servidor rechaza `existencias_omitidas` sin `existencias_comparadas_en` (`DATOS_INVALIDOS`) y ids repetidos (`ID_DUPLICADO`).
+- [ ] **Step 2-4:** rojo, implementar, verde. **Step 5: Commit** `feat(venta-en-linea-e2): omitidas de CEDIS en el aviso de vida`
 
 ### Task 3: Frescura de CEDIS para internet
 
