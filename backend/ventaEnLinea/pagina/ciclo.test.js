@@ -1,0 +1,101 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const Database = require('better-sqlite3');
+const { crearRepositorioSicar } = require('../../sicarRepositorio');
+const { crearCliente } = require('../prestashop/cliente');
+const { crearPrestaShopFalso } = require('../prestashop/falso');
+const { correrCiclo, iniciarCiclo } = require('./ciclo');
+
+// Ciclo de la Parte 2a (E2, Tarea 8): da de alta, lee fotos y APAGA todo lo que esté prendido (en 2a nada se vende;
+// G2 de la revisión: interruptor apagado = página apagada, no «no hacer nada»). Solo contra el doble.
+async function preparar(t) {
+  const sqlite = new Database(':memory:');
+  t.after(() => sqlite.close());
+  crearRepositorioSicar(sqlite);
+  sqlite.prepare("INSERT INTO venta_web_config VALUES ('ps_id_tax_rules_group', '9')").run();
+  const falso = await crearPrestaShopFalso().iniciar();
+  t.after(() => falso.cerrar());
+  return { sqlite, falso, cliente: crearCliente({ url: falso.url, llave: falso.llave }) };
+}
+function catalogo(sqlite, claves) {
+  for (const clave of claves) sqlite.prepare("INSERT OR IGNORE INTO venta_web_productos VALUES (?, 1, 1, 0, NULL, 'hoy')").run(clave);
+  const productos = claves.map(clave => ({ clave, descripcion: `PRODUCTO ${clave}`, departamento: 'JR', categoria: null,
+    precio_centavos: 10000, estados: ['autorizado'], autorizacion: { efectiva: true } }));
+  return () => ({ productos });
+}
+const avisos = sqlite => sqlite.prepare('SELECT codigo, clave FROM venta_web_ps_avisos ORDER BY id').all();
+const ultimo = sqlite => JSON.parse(sqlite.prepare("SELECT valor_json FROM venta_web_config WHERE clave = 'ultimo_ciclo'").get().valor_json);
+
+test('sin llave no toca la red y deja constancia del ciclo', async t => {
+  const { sqlite } = await preparar(t);
+  const r = await correrCiclo({ sqlite, cliente: null, leerCatalogo: catalogo(sqlite, ['A1']) });
+  assert.equal(r.conexion, 'sin_llave');
+  assert.equal(ultimo(sqlite).conexion, 'sin_llave');
+  assert.equal(sqlite.prepare('SELECT count(*) n FROM venta_web_ps_productos').get().n, 0);
+});
+
+test('da de alta y registra si tiene foto; la pagina queda apagada', async t => {
+  const { sqlite, falso, cliente } = await preparar(t);
+  const leerCatalogo = catalogo(sqlite, ['A1', 'A2']);
+  const r = await correrCiclo({ sqlite, cliente, leerCatalogo });
+  assert.equal(r.conexion, 'ok');
+  assert.equal(r.altas.creados, 2);
+  falso.datos.products[0].associations.images = [{ id: '7' }];
+  await correrCiclo({ sqlite, cliente, leerCatalogo });
+  const estados = Object.fromEntries(sqlite.prepare('SELECT clave, ultimo_estado_json FROM venta_web_ps_productos').all()
+    .map(f => [f.clave, JSON.parse(f.ultimo_estado_json)]));
+  assert.equal(estados.A1.tiene_foto, true);
+  assert.equal(estados.A2.tiene_foto, false);
+  assert.ok(falso.datos.products.every(p => p.active === '0'));
+});
+
+test('un producto nuestro prendido a mano se apaga: primero existencia 0, luego apagado; el nombre se conserva', async t => {
+  const { sqlite, falso, cliente } = await preparar(t);
+  const leerCatalogo = catalogo(sqlite, ['A1']);
+  await correrCiclo({ sqlite, cliente, leerCatalogo });
+  const p = falso.datos.products[0];
+  Object.assign(p, { active: '1', name: [{ id: '1', value: 'Nombre de la administradora' }] });
+  falso.datos.stock_availables[0].quantity = '5';
+  const inicio = falso.peticiones.length;
+  await correrCiclo({ sqlite, cliente, leerCatalogo });
+  assert.equal(p.active, '0');
+  assert.equal(falso.datos.stock_availables[0].quantity, '0');
+  assert.equal(p.name[0].value, 'Nombre de la administradora');
+  assert.equal(p.reference, 'A1');
+  const puts = falso.peticiones.slice(inicio).filter(x => x.metodo === 'PUT').map(x => x.url.split('/')[2]);
+  assert.deepEqual(puts, ['stock_availables', 'products']);
+  assert.deepEqual(avisos(sqlite).map(a => [a.codigo, a.clave]), [['PRENDIDO_A_MANO', 'A1']]);
+  const escrituras = sqlite.prepare("SELECT accion FROM venta_web_ps_escrituras WHERE clave = 'A1' AND accion LIKE 'apagar%'").all();
+  assert.deepEqual(escrituras.map(e => e.accion), ['apagar_existencia', 'apagar']);
+});
+
+test('un producto ajeno prendido (no lo creo CORPUNISOUND) se apaga y avisa', async t => {
+  const { sqlite, falso, cliente } = await preparar(t);
+  const ajeno = falso.crear('products', { reference: 'demo_1', active: '1', name: [{ id: '1', value: 'Hummingbird' }] });
+  await correrCiclo({ sqlite, cliente, leerCatalogo: catalogo(sqlite, []) });
+  assert.equal(ajeno.active, '0');
+  assert.deepEqual(avisos(sqlite), [{ codigo: 'PRODUCTO_AJENO_PRENDIDO', clave: null }]);
+});
+
+test('si PrestaShop no responde, el ciclo no revienta y queda el error en el ultimo ciclo', async t => {
+  const { sqlite, falso, cliente } = await preparar(t);
+  falso.fallarSiguiente({ status: 500 });
+  const r = await correrCiclo({ sqlite, cliente, leerCatalogo: catalogo(sqlite, []) });
+  assert.equal(r.error, 'PS_HTTP_5XX');
+  assert.equal(ultimo(sqlite).error, 'PS_HTTP_5XX');
+});
+
+test('iniciarCiclo no corre en mantenimiento ni encima de otro ciclo', async t => {
+  const { sqlite } = await preparar(t);
+  let mantenimiento = true, llamadas = 0, soltar;
+  const ciclo = iniciarCiclo({ sqlite, obtenerCliente: () => null, mantenimiento: { estaActivo: () => mantenimiento },
+    intervaloMs: 3600000, primeraMs: 3600000, correr: () => { llamadas++; return new Promise(r => { soltar = r; }); } });
+  t.after(() => ciclo.detener());
+  assert.equal(await ciclo.correrAhora(), 'MANTENIMIENTO');
+  mantenimiento = false;
+  const primera = ciclo.correrAhora();
+  assert.equal(await ciclo.correrAhora(), 'EN_CURSO');
+  soltar({});
+  await primera;
+  assert.equal(llamadas, 1);
+});
