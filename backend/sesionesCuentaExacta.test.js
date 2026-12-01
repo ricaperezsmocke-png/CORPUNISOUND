@@ -75,15 +75,17 @@ test("la sesión de una cuenta borrada NO entra como la cuenta nueva con el mism
   assert.equal(r.status, 401);
 });
 
-test("la cuenta histórica sin fecha de alta sigue entrando (Victor id 1)", () => {
+test("cuentas antiguas sin fecha de alta reciben sello al arrancar; otra cuenta antigua en ese número no pasa", () => {
   const DB = nuevoDB();
   DB.admin.usuarios.push({ id: 1, usuario: "victor", rol_id: 1, activo: true });
   instalarRevision(DB);
   const token = firmarToken(DB.admin.usuarios[0]);
-  assert.equal(jwt.decode(token).cuenta_creada_en, null);
+  assert.equal(typeof jwt.decode(token).sello, "string");
   assert.equal(pasar(token).siguio, true);
-  DB.admin.usuarios[0] = { ...DB.admin.usuarios[0], creado_en: "2026-11-30T09:00:00.000Z" };
-  assert.equal(pasar(token).siguio, false, "Si a ese número le aparece otra fecha de alta, ya es otra cuenta");
+  // Otra cuenta antigua (también sin fecha) queda con el número 1, p. ej. por una restauración: recibe otro sello.
+  DB.admin.usuarios[0] = { id: 1, usuario: "otra", rol_id: 1, activo: true };
+  prepararControlCuentas(DB);
+  assert.equal(pasar(token).siguio, false);
 });
 
 test("sesiones emitidas antes del cambio NO valen: no hay forma de saber de qué cuenta son", () => {
@@ -93,7 +95,7 @@ test("sesiones emitidas antes del cambio NO valen: no hay forma de saber de qué
   instalarRevision(DB);
   const firmar = (datos) => jwt.sign(datos, process.env.JWT_SECRET, { expiresIn: "12h" });
   for (const legado of [firmar({ id: 5, nombre: "cajera", rol_id: 3, sucursal_id: 1 }), firmar({ id: 1, nombre: "V", rol_id: 1 }),
-    firmar({ id: 5, rol_id: 3, gen: 0 }), firmar({ id: 1, rol_id: 1, cuenta_creada_en: null })]) {
+    firmar({ id: 5, rol_id: 3, gen: 0 }), firmar({ id: 1, rol_id: 1, sello: null })]) {
     const r = pasar(legado);
     assert.equal(r.siguio, false);
     assert.equal(r.status, 401);
@@ -202,4 +204,36 @@ test("número ambiguo (texto que choca con otra cuenta): ni entra ni deja pasar 
   assert.equal(pasar(delAdmin).siguio, false, "Con dos cuentas en el número 3 no se sabe a cuál pertenece la sesión");
   DB.admin.usuarios.splice(1, 1);
   assert.equal(pasar(delAdmin).siguio, true, "Resuelto el choque, el administrador vuelve a entrar");
+});
+
+test("dos cuentas antiguas en el mismo número: borrar una no deja que su sesión pase como la otra", () => {
+  const DB = nuevoDB();
+  DB.admin.usuarios.push({ id: 3, usuario: "admin", rol_id: 1, activo: true }, { id: "3", usuario: "cajera", rol_id: 3, activo: true });
+  instalarRevision(DB);
+  const deLaCajera = firmarToken(DB.admin.usuarios[1]);
+  const delAdmin = firmarToken(DB.admin.usuarios[0]);
+  DB.admin.usuarios.splice(1, 1); // se borra la cajera
+  prepararControlCuentas(DB); // "reinicio"
+  assert.equal(pasar(deLaCajera).siguio, false, "La sesión de la cajera no hereda al administrador");
+  assert.equal(pasar(delAdmin).siguio, true);
+});
+
+test("un inicio de sesión que firma con la cuenta de la base anterior a una restauración no pasa", () => {
+  const DB = nuevoDB();
+  DB.admin.usuarios.push({ id: 4, usuario: "antes", rol_id: 3, activo: true });
+  instalarRevision(DB);
+  const registroViejo = { ...DB.admin.usuarios[0] };
+  // Mientras se verificaba la contraseña, se restauró una foto donde el número 4 es otra cuenta.
+  DB.admin.usuarios[0] = { id: 4, usuario: "despues", rol_id: 1, activo: true };
+  reconciliarTrasRestaurar(DB);
+  const r = pasar(firmarToken(registroViejo));
+  assert.equal(r.siguio, false, "Firmada con la generación nueva, pero el sello es de otra cuenta");
+});
+
+test("la lista de personal y el alta no exponen el sello", async () => {
+  const DB = nuevoDB();
+  const nueva = await crearUsuario(DB, datosAlta("ana"));
+  assert.equal("sello" in nueva, false);
+  assert.equal(typeof DB.admin.usuarios.at(-1).sello, "string");
+  assert.equal(require("./usuarios").listarUsuarios(DB).some((u) => "sello" in u), false);
 });

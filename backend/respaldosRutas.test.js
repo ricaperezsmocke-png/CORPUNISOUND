@@ -61,7 +61,9 @@ const TOKEN_CAJERO = firmarToken({ id: 3, nombre: "Cajera de Ocosingo", rol_id: 
  *  restauración: restaurar corta TODAS las sesiones abiertas (epoch en auth.js),
  *  incluida la de quien restauró. */
 function tokenNuevo() {
-  return firmarToken({ id: 1, nombre: "Administrador de prueba", rol_id: 1, sucursal_id: 1 });
+  // Se firma con la cuenta REAL, como el inicio de sesión: tras restaurar, cada cuenta trae su sello.
+  const cuenta = app.DB.admin.usuarios.find((u) => u.id === 1);
+  return firmarToken({ ...cuenta, nombre: "Administrador de prueba", rol_id: 1, sucursal_id: 1 });
 }
 
 let servidor = null;

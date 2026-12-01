@@ -62,7 +62,7 @@ const maximoId = (DB) => Math.max(0, ...DB.admin.usuarios.map((u) => (Number.isS
 
 /** Lo corre el arranque y la restauración, antes de cualquier operación. Devuelve true si cambió algo (guardar). */
 function prepararControlCuentas(DB) {
-  const antes = JSON.stringify([DB.admin.control_cuentas, DB.admin.usuarios.map((u) => u.id)]);
+  const antes = JSON.stringify([DB.admin.control_cuentas, DB.admin.usuarios.map((u) => [u.id, u.sello])]);
   // Un número guardado como texto ("40") no coincide con ninguna sesión: se normaliza si no choca con otra cuenta.
   const numeros = new Set(DB.admin.usuarios.filter((u) => Number.isSafeInteger(u.id)).map((u) => u.id));
   for (const u of DB.admin.usuarios) {
@@ -75,14 +75,19 @@ function prepararControlCuentas(DB) {
       console.error(`[cuentas] La cuenta "${u.usuario}" tiene un número inválido o repetido (${u.id}); no podrá entrar.`);
     }
   }
+  // Sello: identifica a la cuenta EXACTA. Las cuentas antiguas no tienen fecha de alta (null para todas), así que
+  // la fecha no distinguía dos cuentas que compartieran número; el sello es aleatorio y no se repite.
+  for (const u of DB.admin.usuarios) if (!selloValido(u.sello)) u.sello = nuevoSello();
   const c = DB.admin.control_cuentas && typeof DB.admin.control_cuentas === "object" ? DB.admin.control_cuentas : {};
   DB.admin.control_cuentas = combinarControles(c, { ultimo_id: Number(DB.admin.ultimo_usuario_id) }, { ultimo_id: maximoId(DB) });
   delete DB.admin.ultimo_usuario_id; // contador de una versión previa de este arreglo: ya quedó sumado arriba
   DB.admin.control_cuentas.generacion_sesiones = entero(c.generacion_sesiones) ?? 0;
-  return antes !== JSON.stringify([DB.admin.control_cuentas, DB.admin.usuarios.map((u) => u.id)]);
+  return antes !== JSON.stringify([DB.admin.control_cuentas, DB.admin.usuarios.map((u) => [u.id, u.sello])]);
 }
 
 const entero = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : null);
+const nuevoSello = () => require("crypto").randomUUID();
+const selloValido = (s) => typeof s === "string" && s.length >= 16;
 
 /**
  * Une varios controles tomando SIEMPRE el máximo: el contador de números y la generación de sesiones nunca
@@ -102,7 +107,7 @@ function cuentaParaSesion(DB, usuarioId) {
   const mismas = (DB.admin.usuarios || []).filter((u) => Number(u.id) === Number(usuarioId));
   const cuenta = mismas.length === 1 && mismas[0].id === Number(usuarioId) ? mismas[0] : null;
   if (!cuenta || cuenta.activo === false) return null;
-  return { rol_id: cuenta.rol_id, creado_en: cuenta.creado_en ?? null };
+  return { rol_id: cuenta.rol_id, sello: cuenta.sello ?? null };
 }
 
 function anotarMaximo(DB) {
@@ -119,7 +124,7 @@ function siguienteIdUsuario(DB) {
 }
 
 function listarUsuarios(DB) {
-  return DB.admin.usuarios.map(({ password_hash, ...resto }) => resto);
+  return DB.admin.usuarios.map(({ password_hash, sello, ...resto }) => resto);
 }
 
 /**
@@ -225,9 +230,10 @@ async function crearUsuario(DB, datos, autor = null) {
     creado_por_id: autor?.id ?? null,
     creado_por_nombre: autor?.nombre ?? null,
     creado_en: new Date().toISOString(),
+    sello: nuevoSello(),
   };
   DB.admin.usuarios.push(nuevo);
-  const { password_hash, ...sinPassword } = nuevo;
+  const { password_hash, sello, ...sinPassword } = nuevo;
   return sinPassword;
 }
 
