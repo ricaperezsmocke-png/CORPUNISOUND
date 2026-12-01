@@ -177,6 +177,11 @@ const ESQUEMA = `
   );
   -- Sin llave foranea a sicar_tiendas a proposito: no va en el respaldo SICAR y la restauracion borra sicar_tiendas con las
   -- llaves activas; los omitidos tienen que sobrevivir a una restauracion (la vuelta semanal del agente los vuelve a mandar).
+  -- Aviso de vida de existencias (venta en línea E2): cuándo terminó el agente de comparar TODAS las existencias. No va en
+  -- el respaldo a propósito: tras una restauración falta hasta el siguiente aviso, y faltar = CEDIS no fresca (falla cerrando).
+  CREATE TABLE IF NOT EXISTS sicar_avisos_vida (
+    sucursal_id INTEGER PRIMARY KEY, comparadas_en TEXT NOT NULL, recibido_en TEXT NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS sicar_traspasos_omitidos (
     sucursal_id INTEGER NOT NULL, tra_id TEXT NOT NULL, codigo TEXT NOT NULL, primera_vez TEXT NOT NULL, ultima_vez TEXT NOT NULL,
     PRIMARY KEY (sucursal_id, tra_id)
@@ -499,6 +504,10 @@ function prepararEscrituras(sqlite) {
     envio: sqlite.prepare(`INSERT INTO sicar_envios
       (sucursal_id, batch_id, secuencia, hash, respuesta, clientes, ventas, rechazados, fecha, resultado)
       VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 'aceptado')`),
+    // El aviso nunca retrocede ni queda después de su recepción (reloj de la tienda adelantado = aviso «del futuro»).
+    avisoVida: sqlite.prepare(`INSERT INTO sicar_avisos_vida (sucursal_id, comparadas_en, recibido_en) VALUES (?, ?, ?)
+      ON CONFLICT(sucursal_id) DO UPDATE SET comparadas_en=excluded.comparadas_en, recibido_en=excluded.recibido_en
+      WHERE excluded.comparadas_en > sicar_avisos_vida.comparadas_en`),
     avanzar: sqlite.prepare(`UPDATE sicar_tiendas SET siguiente_secuencia=?, ultima_recepcion=?,
       mapping_version=COALESCE(?, mapping_version) WHERE sucursal_id=?`),
   };
@@ -786,6 +795,10 @@ function crearRepositorioSicar(sqlite, { clientesNativos, alGuardarCompras } = {
     sentencias.envio.run(sucursalId, lote.batch_id, lote.sequence, hash, JSON.stringify(recibo),
       recibo.aceptados.clientes, recibo.aceptados.ventas, recibo.received_at);
     sentencias.avanzar.run(recibo.next_sequence, recibo.received_at, lote.mapping_version, sucursalId);
+    if (lote.existencias_comparadas_en !== undefined) {
+      const comparadas = new Date(Math.min(Date.parse(lote.existencias_comparadas_en), Date.parse(recibo.received_at)));
+      sentencias.avisoVida.run(sucursalId, comparadas.toISOString(), recibo.received_at);
+    }
     return recibo;
   });
 
@@ -889,4 +902,8 @@ function crearRepositorioSicar(sqlite, { clientesNativos, alGuardarCompras } = {
   return repositorio;
 }
 
-module.exports = { crearRepositorioSicar, ErrorSicar };
+function leerAvisoVida(sqlite, sucursalId) {
+  return sqlite.prepare('SELECT comparadas_en, recibido_en FROM sicar_avisos_vida WHERE sucursal_id = ?').get(sucursalId) ?? null;
+}
+
+module.exports = { crearRepositorioSicar, ErrorSicar, leerAvisoVida };
