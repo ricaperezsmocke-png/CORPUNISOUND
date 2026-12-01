@@ -92,6 +92,9 @@ function configurarRevisionDeCuenta(fn) { revisarCuenta = fn; }
  * restauración lo conserva vivo, así que una foto vieja tampoco lo hace retroceder.
  */
 let leerControl = () => null;
+// Entero positivo, como número o como texto de dígitos ("9"): regla 4 del proyecto, los ids pueden llegar en texto.
+const idDeSesionValido = (id) => (typeof id === "number" || (typeof id === "string" && /^[1-9]\d*$/.test(id)))
+  && Number.isSafeInteger(Number(id)) && Number(id) > 0;
 function configurarControlDeSesiones(fn) { leerControl = fn; }
 function generacionVigente() {
   const g = leerControl()?.generacion_sesiones;
@@ -123,19 +126,19 @@ function revisarSesion(token) {
    * congelado y los ids de rol se reciclan, así que podía despertar con los permisos de otro rol.
    */
   // Sesión de otra generación: hubo una restauración después de que se emitió. Comparación exacta, sin segundos.
-  if ((Object.hasOwn(datos, "gen") ? datos.gen : 0) !== generacionVigente()) {
+  // Una sesión sin generación o sin fecha de alta se emitió antes de 2026-11-30 y no hay forma de saber a qué
+  // cuenta pertenece (los números se reciclaban): se pide volver a entrar. Al publicar, todos entran de nuevo una vez.
+  if (!Object.hasOwn(datos, "gen") || !Object.hasOwn(datos, "cuenta_creada_en") || !idDeSesionValido(datos.id)) {
+    return { ok: false, status: 401, error: "Tu sesión es de una versión anterior del sistema. Vuelve a iniciar sesión." };
+  }
+  if (datos.gen !== generacionVigente()) {
     return { ok: false, status: 401, error: "Se restauró un respaldo del sistema. Vuelve a iniciar sesión." };
   }
   if (revisarCuenta) {
     const cuenta = revisarCuenta(datos.id);
     if (!cuenta) return { ok: false, status: 401, error: "Tu cuenta ya no está activa. Habla con quien administra el sistema." };
-    // Misma cuenta, no solo mismo número. Un token emitido antes de este cambio no trae el dato: vale hasta vencer
-    // (12 h) SOLO para cuentas que ya existían cuando se puso el control; un número más nuevo pudo ser de una cuenta
-    // borrada antes del cambio, y sin fecha no hay forma de saber de quién es la sesión.
-    const otraCuenta = Object.hasOwn(datos, "cuenta_creada_en")
-      ? (cuenta.creado_en ?? null) !== datos.cuenta_creada_en
-      : !(Number(datos.id) <= (leerControl()?.ids_previos_hasta ?? 0));
-    if (otraCuenta) {
+    // Misma cuenta, no solo mismo número.
+    if ((cuenta.creado_en ?? null) !== datos.cuenta_creada_en) {
       return { ok: false, status: 401, error: "Tu sesión pertenece a una cuenta que ya no existe. Vuelve a iniciar sesión." };
     }
     // Se refresca SOLO el rol. La sucursal NO: el login firma el registro del usuario, así que la del token ya es

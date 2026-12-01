@@ -8,12 +8,15 @@
  * cuenta, que se compara contra la cuenta viva en cada petición.
  */
 process.env.JWT_SECRET = process.env.JWT_SECRET || "secreto-de-pruebas-cuenta-exacta";
+// Base temporal propia: la prueba de "reiniciar" guarda y vuelve a cargar de verdad, no copia en memoria.
+const BASE = require("node:path").join(require("node:os").tmpdir(), `cuenta-exacta-${process.pid}-${Date.now()}.sqlite`);
+process.env.DB_PATH = BASE;
 
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const jwt = require("jsonwebtoken");
 const { firmarToken, requiereLogin, configurarRevisionDeCuenta, configurarControlDeSesiones, revisarSesion } = require("./auth");
-const { crearUsuario, eliminarUsuario, prepararControlCuentas } = require("./usuarios");
+const { crearUsuario, eliminarUsuario, prepararControlCuentas, cuentaParaSesion } = require("./usuarios");
 const { reconciliarTrasRestaurar } = require("./reconciliarRestauracion");
 const { sembrarRolesIniciales } = require("./roles");
 
@@ -26,11 +29,7 @@ function nuevoDB() {
 function instalarRevision(DB) {
   prepararControlCuentas(DB);
   configurarControlDeSesiones(() => DB.admin.control_cuentas);
-  configurarRevisionDeCuenta((id) => {
-    const cuenta = DB.admin.usuarios.find((u) => u.id === Number(id));
-    if (!cuenta || cuenta.activo === false) return null;
-    return { rol_id: cuenta.rol_id, creado_en: cuenta.creado_en ?? null };
-  });
+  configurarRevisionDeCuenta((id) => cuentaParaSesion(DB, id));
 }
 function pasar(token) {
   const req = { headers: { authorization: `Bearer ${token}` } };
@@ -87,12 +86,19 @@ test("la cuenta histórica sin fecha de alta sigue entrando (Victor id 1)", () =
   assert.equal(pasar(token).siguio, false, "Si a ese número le aparece otra fecha de alta, ya es otra cuenta");
 });
 
-test("sesiones emitidas antes del cambio (sin fecha de alta en el token) siguen valiendo hasta que venzan", () => {
+test("sesiones emitidas antes del cambio NO valen: no hay forma de saber de qué cuenta son", () => {
   const DB = nuevoDB();
-  DB.admin.usuarios.push({ id: 5, usuario: "cajera", rol_id: 3, activo: true, creado_en: "2026-11-01T10:00:00.000Z" });
+  DB.admin.usuarios.push({ id: 5, usuario: "cajera", rol_id: 3, activo: true, creado_en: "2026-11-01T10:00:00.000Z" },
+    { id: 1, usuario: "victor", rol_id: 1, activo: true });
   instalarRevision(DB);
-  const legado = jwt.sign({ id: 5, nombre: "cajera", rol_id: 3, sucursal_id: 1 }, process.env.JWT_SECRET, { expiresIn: "12h" });
-  assert.equal(pasar(legado).siguio, true);
+  const firmar = (datos) => jwt.sign(datos, process.env.JWT_SECRET, { expiresIn: "12h" });
+  for (const legado of [firmar({ id: 5, nombre: "cajera", rol_id: 3, sucursal_id: 1 }), firmar({ id: 1, nombre: "V", rol_id: 1 }),
+    firmar({ id: 5, rol_id: 3, gen: 0 }), firmar({ id: 1, rol_id: 1, cuenta_creada_en: null })]) {
+    const r = pasar(legado);
+    assert.equal(r.siguio, false);
+    assert.equal(r.status, 401);
+  }
+  assert.equal(pasar(firmarToken(DB.admin.usuarios[0])).siguio, true, "Entrando de nuevo, la cajera sí pasa");
 });
 
 test("revisarSesion aplica las mismas reglas fuera de requiereLogin", () => {
@@ -128,15 +134,23 @@ test("eliminar una cuenta deja anotado su número aunque el arranque no haya pre
   assert.equal((await crearUsuario(DB, datosAlta("nueva"))).id, 3);
 });
 
-test("sesión anterior al cambio de una cuenta cuyo número es más nuevo que el control: se rechaza", () => {
+test("un número reciclado ANTES de publicar tampoco deja pasar la sesión vieja de la cuenta borrada", () => {
   const DB = nuevoDB();
-  DB.admin.usuarios.push({ id: 1, usuario: "victor", rol_id: 1, activo: true });
-  instalarRevision(DB); // ids_previos_hasta = 1
-  // Una cuenta 2 se borró ANTES de publicar y su número se reutilizó (o llega por una restauración).
-  DB.admin.usuarios.push({ id: 2, usuario: "otra", rol_id: 1, activo: true, creado_en: "2026-11-30T09:00:00.000Z" });
-  const legado = (id) => jwt.sign({ id, nombre: "x", rol_id: 1, sucursal_id: 1 }, process.env.JWT_SECRET, { expiresIn: "12h" });
-  assert.equal(pasar(legado(2)).siguio, false, "Sin fecha de alta y con número nuevo: no se puede saber de quién es");
-  assert.equal(pasar(legado(1)).siguio, true, "Las cuentas que ya existían conservan su sesión hasta que venza");
+  // La cuenta 2 se borró antes del cambio y otra quedó con su número: al arrancar, la nueva ya está en la lista.
+  DB.admin.usuarios.push({ id: 1, usuario: "victor", rol_id: 1, activo: true },
+    { id: 2, usuario: "sustituta", rol_id: 1, activo: true, creado_en: "2026-11-30T09:00:00.000Z" });
+  instalarRevision(DB);
+  const deLaBorrada = jwt.sign({ id: 2, nombre: "borrada", rol_id: 3, sucursal_id: 1 }, process.env.JWT_SECRET, { expiresIn: "12h" });
+  assert.equal(pasar(deLaBorrada).siguio, false);
+});
+
+test("el contador de la versión anterior de este arreglo se suma y no se pierde", async () => {
+  const DB = nuevoDB();
+  DB.admin.usuarios.push({ id: 1, usuario: "victor", activo: true });
+  DB.admin.ultimo_usuario_id = 40;
+  prepararControlCuentas(DB);
+  assert.equal(DB.admin.ultimo_usuario_id, undefined);
+  assert.equal((await crearUsuario(DB, datosAlta("nueva"))).id, 41);
 });
 
 test("el corte de sesiones vive en el DB: sube con cada restauración y no depende del segundo ni de reiniciar", () => {
@@ -151,8 +165,16 @@ test("el corte de sesiones vive en el DB: sube con cada restauración y no depen
   const r = pasar(antes);
   assert.equal(r.siguio, false, "Una sesión del mismo segundo que la restauración tampoco pasa");
   assert.equal(r.status, 401);
-  // "Reiniciar": el corte se lee del DB guardado, no de memoria.
-  const recargado = JSON.parse(JSON.stringify(DB));
+  // "Reiniciar": se guarda en la base real (SQLite) y se vuelve a cargar; el corte no vive en memoria.
+  // persistencia imprime un aviso con emoji al cargarse; junto con otros archivos, Node 20 rompe el canal del
+  // ejecutor de pruebas ("Unable to deserialize cloned data", lo mismo que tumba sicarRutas.test.js). Se calla aquí.
+  const avisar = console.log;
+  console.log = () => {};
+  let persistencia;
+  try { persistencia = require("./persistencia"); } finally { console.log = avisar; }
+  persistencia.guardar(DB);
+  const recargado = persistencia.cargar();
+  assert.equal(recargado.admin.control_cuentas.generacion_sesiones, generacion + 1);
   configurarControlDeSesiones(() => recargado.admin.control_cuentas);
   assert.equal(pasar(antes).siguio, false);
   configurarControlDeSesiones(() => DB.admin.control_cuentas);
@@ -165,6 +187,19 @@ test("cuentas con número guardado como texto se normalizan al arrancar si no ch
     { id: "3", usuario: "choca", activo: true });
   prepararControlCuentas(DB);
   assert.equal(DB.admin.usuarios[0].id, 40);
-  assert.equal(DB.admin.usuarios[2].id, "3", "Si chocara con otra cuenta no se toca: sigue sin poder entrar");
+  assert.equal(DB.admin.usuarios[2].id, "3", "Si chocara con otra cuenta no se toca");
   assert.equal(DB.admin.control_cuentas.ultimo_id, 40);
+});
+
+test("número ambiguo (texto que choca con otra cuenta): ni entra ni deja pasar a nadie con ese número", () => {
+  const DB = nuevoDB();
+  DB.admin.usuarios.push({ id: 3, usuario: "admin", rol_id: 1, activo: true },
+    { id: "3", usuario: "cajera", rol_id: 3, activo: true });
+  instalarRevision(DB);
+  assert.equal(pasar(firmarToken(DB.admin.usuarios[1])).siguio, false, "La sesión de la cajera no pasa");
+  assert.equal(pasar(firmarToken({ id: "3abc", rol_id: 1 })).siguio, false, "Un número que no es entero no pasa");
+  const delAdmin = firmarToken(DB.admin.usuarios[0]);
+  assert.equal(pasar(delAdmin).siguio, false, "Con dos cuentas en el número 3 no se sabe a cuál pertenece la sesión");
+  DB.admin.usuarios.splice(1, 1);
+  assert.equal(pasar(delAdmin).siguio, true, "Resuelto el choque, el administrador vuelve a entrar");
 });

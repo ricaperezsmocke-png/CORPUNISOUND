@@ -556,9 +556,10 @@ const OTRA_LLAVE = Buffer.from("b".repeat(64), "hex");
 // el resultado — una prueba que depende de la anterior es una prueba que miente.
 beforeEach(() => desactivar());
 
-async function conRespaldoListo() {
+async function conRespaldoListo({ antesDeRespaldar } = {}) {
   const DB = nuevoDB();
   const drive = driveConMemoria();
+  antesDeRespaldar?.(DB);
   const copia = await crearRespaldo(DB, drive, { tipo: "dia", llave: LLAVE });
   return { DB, drive, copia };
 }
@@ -991,22 +992,27 @@ test("restaurar CONSERVA la conexión viva de Google Drive y de Mercado Libre", 
   );
 });
 
-test("restaurar CONSERVA el control de cuentas vivo: ni el contador de números ni el corte de sesiones retroceden", async () => {
-  // Una foto vieja trae un contador menor: sin esto, la siguiente cuenta podía recibir el número de una borrada
-  // después de la foto, y un corte de sesiones viejo volvía a abrir sesiones que ya se habían cerrado.
-  const { DB, drive, copia } = await conRespaldoListo();
-  DB.admin.control_cuentas = { ultimo_id: 90, ids_previos_hasta: 4, generacion_sesiones: 7 };
+for (const [caso, vivo, foto, esperado] of [
+  // Una foto vieja trae un contador menor: la siguiente cuenta podía recibir el número de una borrada después de la
+  // foto, y un corte de sesiones viejo volvía a abrir sesiones ya cerradas.
+  ["foto vieja sobre base viva", { ultimo_id: 90, generacion_sesiones: 7 }, { ultimo_id: 5, generacion_sesiones: 2 }, [90, 8]],
+  // Una base recién levantada trae un control casi vacío: no debe borrar el contador histórico de la foto.
+  ["foto sobre base nueva", { ultimo_id: 1, generacion_sesiones: 0 }, { ultimo_id: 90, generacion_sesiones: 4 }, [90, 5]],
+]) {
+  test(`restaurar une el control de cuentas tomando el máximo (${caso}) y sube la generación una vez`, async () => {
+    const { DB, drive, copia } = await conRespaldoListo({ antesDeRespaldar: (db) => { db.admin.control_cuentas = foto; } });
+    DB.admin.control_cuentas = vivo;
 
-  await restaurar(DB, drive, {
-    copiaId: copia.id, llave: LLAVE, clave: ENV_OK.CLAVE_RESTAURACION,
-    confirmacion: PALABRA_CONFIRMACION,
-    usuario: { nombre: "Victor" }, permisos: PERMISOS_GLOBALES, env: ENV_OK,
+    await restaurar(DB, drive, {
+      copiaId: copia.id, llave: LLAVE, clave: ENV_OK.CLAVE_RESTAURACION,
+      confirmacion: PALABRA_CONFIRMACION,
+      usuario: { nombre: "Victor" }, permisos: PERMISOS_GLOBALES, env: ENV_OK,
+      alTerminar: reconciliarTrasRestaurar,
+    });
+
+    assert.deepEqual([DB.admin.control_cuentas.ultimo_id, DB.admin.control_cuentas.generacion_sesiones], esperado);
   });
-
-  assert.equal(DB.admin.control_cuentas.ultimo_id, 90);
-  assert.equal(DB.admin.control_cuentas.ids_previos_hasta, 4);
-  assert.ok(DB.admin.control_cuentas.generacion_sesiones >= 7, "El corte de sesiones nunca retrocede");
-});
+}
 
 test("si NO hay conexión viva, restaurar sí recupera la del respaldo (servidor nuevo)", async () => {
   // El otro lado de la moneda: levantar el sistema desde cero en un servidor

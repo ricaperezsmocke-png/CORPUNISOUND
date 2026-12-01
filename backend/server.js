@@ -674,11 +674,7 @@ const resolverPermisosDeRol = (rolId) => permisosDeRol(DB, rolId);
 // Desactivar o borrar una cuenta corta su sesión en la siguiente petición, en
 // vez de dejarla viva hasta 12 h. Ver requiereLogin en auth.js.
 configurarControlDeSesiones(() => DB.admin.control_cuentas);
-configurarRevisionDeCuenta((usuarioId) => {
-  const cuenta = (DB.admin.usuarios || []).find((u) => u.id === Number(usuarioId));
-  if (!cuenta || cuenta.activo === false) return null;
-  return { rol_id: cuenta.rol_id, creado_en: cuenta.creado_en ?? null };
-});
+configurarRevisionDeCuenta((usuarioId) => require("./usuarios").cuentaParaSesion(DB, usuarioId));
 
 /**
  * Aviso de arranque: Gerencia de Ventas invisible para todo el mundo.

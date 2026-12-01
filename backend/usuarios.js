@@ -55,8 +55,6 @@ function usuariosQueChocanAlNormalizar(DB) {
  * - `ultimo_id`: el número más alto que se ha dado. Una cuenta nueva NUNCA reutiliza el de una borrada: antes era
  *   "el más alto + 1", y al borrar la más reciente la siguiente heredaba su número —y con él la sesión abierta de
  *   la borrada y su rastro en ventas y bitácoras—.
- * - `ids_previos_hasta`: el número más alto que existía cuando se puso este control. Solo esas cuentas pueden traer
- *   una sesión sin fecha de alta (emitida antes del cambio); ver revisarSesion en auth.js.
  * - `generacion_sesiones`: sube con cada restauración; una sesión de otra generación ya no vale.
  */
 const idNumerico = (id) => (typeof id === "string" && /^[1-9]\d*$/.test(id) ? Number(id) : id);
@@ -78,14 +76,33 @@ function prepararControlCuentas(DB) {
     }
   }
   const c = DB.admin.control_cuentas && typeof DB.admin.control_cuentas === "object" ? DB.admin.control_cuentas : {};
-  const maximo = maximoId(DB);
-  const entero = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : null);
-  DB.admin.control_cuentas = {
-    ultimo_id: Math.max(entero(c.ultimo_id) ?? 0, maximo),
-    ids_previos_hasta: entero(c.ids_previos_hasta) ?? maximo,
-    generacion_sesiones: entero(c.generacion_sesiones) ?? 0,
-  };
+  DB.admin.control_cuentas = combinarControles(c, { ultimo_id: Number(DB.admin.ultimo_usuario_id) }, { ultimo_id: maximoId(DB) });
+  delete DB.admin.ultimo_usuario_id; // contador de una versión previa de este arreglo: ya quedó sumado arriba
+  DB.admin.control_cuentas.generacion_sesiones = entero(c.generacion_sesiones) ?? 0;
   return antes !== JSON.stringify([DB.admin.control_cuentas, DB.admin.usuarios.map((u) => u.id)]);
+}
+
+const entero = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : null);
+
+/**
+ * Une varios controles tomando SIEMPRE el máximo: el contador de números y la generación de sesiones nunca
+ * retroceden. La restauración lo usa con el control vivo y el de la foto (una foto vieja trae un contador menor;
+ * una base recién levantada trae uno menor que el de la foto).
+ */
+function combinarControles(...controles) {
+  const max = (campo) => Math.max(0, ...controles.map((c) => entero(c?.[campo]) ?? 0));
+  return { ultimo_id: max("ultimo_id"), generacion_sesiones: max("generacion_sesiones") };
+}
+
+/**
+ * La cuenta viva que respalda una sesión, o null. La usa la revisión de cada petición (server.js). Si dos cuentas
+ * comparten número (una guardada como texto), ninguna vale: no se sabe a cuál pertenece la sesión.
+ */
+function cuentaParaSesion(DB, usuarioId) {
+  const mismas = (DB.admin.usuarios || []).filter((u) => Number(u.id) === Number(usuarioId));
+  const cuenta = mismas.length === 1 && mismas[0].id === Number(usuarioId) ? mismas[0] : null;
+  if (!cuenta || cuenta.activo === false) return null;
+  return { rol_id: cuenta.rol_id, creado_en: cuenta.creado_en ?? null };
 }
 
 function anotarMaximo(DB) {
@@ -288,6 +305,7 @@ async function iniciarSesion(DB, usuario, password) {
 
 module.exports = {
   validarVendedorId,
-  listarUsuarios, crearUsuario, actualizarUsuario, eliminarUsuario, prepararControlCuentas,
+  listarUsuarios, crearUsuario, actualizarUsuario, eliminarUsuario, prepararControlCuentas, combinarControles,
+  cuentaParaSesion,
   esAccionSobreSiMismo, iniciarSesion, normalizarUsuario, usuariosQueChocanAlNormalizar,
 };
