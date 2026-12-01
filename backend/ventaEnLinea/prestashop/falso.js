@@ -24,7 +24,10 @@ function crearPrestaShopFalso({ llave = crypto.randomBytes(16).toString('hex') }
       const m = /^filter\[([a-z_]+)\]$/.exec(k);
       if (!m) continue;
       const valores = /^\[(.*)\]$/.exec(v)?.[1].split('|') ?? [v];
-      if (!valores.includes(String(fila[m[1]] ?? ''))) return false;
+      // Campo por idioma: coincide si alguno de sus textos coincide, como en PrestaShop.
+      const campo = fila[m[1]];
+      const textos = Array.isArray(campo) ? campo.map(l => String(l?.value ?? '')) : [String(campo ?? '')];
+      if (!textos.some(x => valores.includes(x))) return false;
     }
     return true;
   };
