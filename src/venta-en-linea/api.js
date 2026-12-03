@@ -38,6 +38,10 @@ export const ventaEnLinea = {
   capturistas: () => pedir("/capturistas"),
   agregarCapturista: (id, version) => pedir("/capturistas/agregar", { metodo: "POST", cuerpo: { usuario_id: id, version_esperada: version } }),
   quitarCapturista: (id, version) => pedir("/capturistas/quitar", { metodo: "POST", cuerpo: { usuario_id: id, version_esperada: version } }),
+  pagina: () => pedir("/pagina"),
+  avisosPagina: () => pedir("/pagina/avisos"),
+  escriturasPagina: (clave) => pedir(`/pagina/escrituras${query({ clave })}`),
+  guardarAjustesPagina: (ajustes) => pedir("/pagina/ajustes", { metodo: "PUT", cuerpo: ajustes }),
   guardarPrecio: (clave, centavos, version) => pedir("/precio",
     { metodo: "PUT", cuerpo: { clave, precio_centavos: centavos, version_esperada: version } }),
 };

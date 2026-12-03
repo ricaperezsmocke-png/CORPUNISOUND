@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   pesosACentavos, centavosATexto, etiquetasDeEstados, textoCedis, formatoFecha, mensajeDeError, alternarSeleccion,
-  loteDeAprobacion, resumenHistorial, textoExclusion,
+  loteDeAprobacion, resumenHistorial, textoExclusion, textoFrescura, textoMotivoApagado, textoAviso, textoConexion,
 } from "./modelo.js";
 
 test("pesos a centavos exacto, sin flotantes, y rechazo de lo que no es un precio", () => {
@@ -79,4 +79,23 @@ test("el motivo del historial se lee en palabras, con acentos", async () => {
   assert.equal(textoMotivo("cambio_de_clasificacion_en_sicar"), "cambió su departamento o categoría en SICAR");
   assert.equal(textoMotivo("algo_nuevo"), "algo nuevo");
   assert.equal(textoMotivo(null), "");
+});
+
+test("pagina: textos de CEDIS, motivos, avisos y conexion en palabras de quien usa la pantalla", () => {
+  assert.equal(textoFrescura({ fresca: true, motivo: "AL_DIA" }), "CEDIS al día");
+  assert.match(textoFrescura({ fresca: true, motivo: "CIERRE_VALIDO" }), /cierre/i);
+  assert.match(textoFrescura({ fresca: false, motivo: "VENCIDA" }), /sin avisar/i);
+  assert.match(textoFrescura({ fresca: false, motivo: "SIN_AVISO" }), /nunca/i);
+  assert.match(textoFrescura(null), /sin dato/i);
+  assert.equal(textoMotivoApagado("SIN_FOTO"), "Falta foto");
+  assert.match(textoMotivoApagado("ESPERA_PARTE_2B"), /todavía no se vende/i);
+  assert.equal(textoMotivoApagado("RARO_NUEVO"), "RARO NUEVO");
+  assert.match(textoAviso("PRECIO_REGRESADO"), /precio/i);
+  assert.match(textoAviso("PRODUCTO_AJENO_PRENDIDO"), /apagó/i);
+  assert.match(textoAviso("FALTA_GRUPO_IMPUESTOS"), /impuestos/i);
+  assert.equal(textoAviso("OTRO_CODIGO"), "OTRO CODIGO");
+  assert.match(textoConexion("sin_llave"), /llave/i);
+  assert.equal(textoConexion("ok"), "Conectada");
+  assert.equal(resumenHistorial({ accion: "ajustes_pagina", despues: { ps_id_tax_rules_group: 9 } }),
+    "Cambió los ajustes de la página: grupo de impuestos 9");
 });

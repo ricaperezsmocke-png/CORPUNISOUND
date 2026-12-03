@@ -103,7 +103,9 @@ export const ACCIONES_HISTORIAL = {
   vincular_cuenta_autorizadora: "Vinculó la cuenta autorizadora",
   agregar_capturista_precio: "Dio captura de precio web a",
   quitar_capturista_precio: "Quitó la captura de precio web a",
+  ajustes_pagina: "Cambió los ajustes de la página",
 };
+const NOMBRES_AJUSTE = { ps_id_tax_rules_group: "grupo de impuestos", ps_id_categoria_raiz: "sección raíz", ps_id_lang: "idioma" };
 
 const MOTIVOS = {
   cambio_de_clasificacion_en_sicar: "cambió su departamento o categoría en SICAR",
@@ -122,5 +124,42 @@ export function resumenHistorial(fila) {
   if (fila.accion === "agregar_capturista_precio" || fila.accion === "quitar_capturista_precio") {
     return `${accion} ${fila.despues?.nombre ?? "?"} (${fila.despues?.login ?? "?"})`;
   }
+  if (fila.accion === "ajustes_pagina") {
+    return `${accion}: ${Object.entries(fila.despues || {}).map(([k, v]) => `${NOMBRES_AJUSTE[k] || k} ${v}`).join(", ")}`;
+  }
   return accion;
 }
+
+// ---- La página (Entrega 2) ----
+const FRESCURA = {
+  AL_DIA: "CEDIS al día",
+  CIERRE_VALIDO: "CEDIS con la lectura del cierre (fuera de horario)",
+  VENCIDA: "CEDIS lleva más de 30 minutos sin avisar: la página no vende",
+  SIN_AVISO: "CEDIS nunca ha avisado: la página no vende",
+  CONFIG_INVALIDA: "El horario de CEDIS está mal configurado: la página no vende",
+};
+export const textoFrescura = (f) => (f ? FRESCURA[f.motivo] || f.motivo : "Sin dato de CEDIS");
+
+const MOTIVOS_APAGADO = {
+  SIN_FOTO: "Falta foto",
+  SIN_REVISAR: "Todavía no se revisa en la página",
+  ESPERA_PARTE_2B: "Listo, pero todavía no se vende (Parte 2b)",
+};
+export const textoMotivoApagado = (m) => (m ? MOTIVOS_APAGADO[m] || m.replace(/_/g, " ") : "");
+
+const AVISOS = {
+  PRECIO_REGRESADO: "Alguien cambió el precio en el panel; se regresó al precio web",
+  PRENDIDO_A_MANO: "Alguien lo prendió en el panel; se apagó",
+  PRODUCTO_AJENO_PRENDIDO: "Había un producto prendido que no dio de alta CORPUNISOUND; se apagó",
+  PRODUCTO_ADOPTADO: "Ya existía en la página con esa clave; se tomó en vez de duplicarlo",
+  REFERENCIA_REPETIDA: "Hay dos o más productos con esa clave en la página; no se tocó",
+  CATEGORIA_AMBIGUA: "Hay dos secciones iguales en la página; no se tocó",
+  CLAVE_NO_PUBLICABLE: "La clave tiene signos que la página no acepta",
+  SIN_SECCION: "No tiene departamento SICAR claro para ponerlo en una sección",
+  FALTA_GRUPO_IMPUESTOS: "Falta decir el grupo de impuestos (IVA 16%) de la página: no se da de alta nada",
+  CONFIG_INVALIDA: "Un ajuste de la página está mal",
+  PRODUCTO_BORRADO_EN_PAGINA: "Alguien lo borró en la página",
+};
+export const textoAviso = (codigo) => AVISOS[codigo] || String(codigo || "").replace(/_/g, " ");
+
+export const textoConexion = (c) => (c === "ok" ? "Conectada" : c === "sin_llave" ? "Sin llave de la página (falta ponerla en Render)" : c || "—");
