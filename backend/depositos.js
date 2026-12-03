@@ -8,6 +8,7 @@
 
 const { dentroDeAlcance } = require("./auth");
 const { fechaLocal } = require("./fechas");
+const { buscarCuenta, opcionesDeCuenta } = require("./cuentasBanco");
 
 const FORMAS_PAGO_DEPOSITO = ["EFECTIVO", "TRANSFERENCIA"];
 const MIME_VALIDOS = ["application/pdf", "image/jpeg", "image/png"];
@@ -46,6 +47,13 @@ function buscarConGuardia(DB, id, alcance) {
   return d;
 }
 
+function buscarCuentaActiva(DB, id) {
+  if (!DB.cuenta_comun.cuentas?.length) throw new Error("Cuenta no encontrada");
+  const cuenta = buscarCuenta(DB, id);
+  if (cuenta.activa !== true) throw new Error("Elige una cuenta activa");
+  return cuenta;
+}
+
 async function crearDeposito(DB, datos, sucursalId, usuario, drive) {
   const monto = Number(datos.monto);
   if (!Number.isFinite(monto) || monto <= 0) throw new Error("El monto debe ser un número mayor que cero");
@@ -69,6 +77,14 @@ async function crearDeposito(DB, datos, sucursalId, usuario, drive) {
     if (buffer.length > TAMANO_MAXIMO_BYTES) throw new Error("El archivo no puede pesar más de 10 MB");
   }
 
+  let cuenta = null;
+  if (DB.cuenta_comun.cuentas?.length && opcionesDeCuenta(DB).length) {
+    if (datos.cuenta_id == null || (typeof datos.cuenta_id === "string" && !datos.cuenta_id.trim())) {
+      throw new Error("Elige la cuenta a la que entró el depósito");
+    }
+    cuenta = buscarCuentaActiva(DB, datos.cuenta_id);
+  }
+
   // Folio SÍNCRONO + push ANTES de cualquier await (ver Global Constraints).
   const nuevoId = reservarSiguienteId(DB);
   const folio = `DEP-${String(nuevoId).padStart(4, "0")}`;
@@ -76,7 +92,7 @@ async function crearDeposito(DB, datos, sucursalId, usuario, drive) {
   const deposito = {
     id: nuevoId, folio,
     fecha: fechaLocal(ahora), fecha_hora: ahora,
-    sucursal_id, monto: redondear(monto), forma_pago,
+    sucursal_id, monto: redondear(monto), forma_pago, cuenta_id: cuenta?.id ?? null,
     referencia: (datos.referencia || "").trim(),
     nota: (datos.nota || "").trim(),
     nombre_archivo: null, drive_file_id: null, drive_link: null,
@@ -84,7 +100,8 @@ async function crearDeposito(DB, datos, sucursalId, usuario, drive) {
     estatus: "activo", motivo_cancelacion: null,
   };
   DB.cuenta_comun.depositos.push(deposito);
-  pushMovimiento(DB, deposito, "creacion", `Depósito: $${deposito.monto.toFixed(2)} (${forma_pago})`, usuario);
+  const destino = cuenta ? `; Cuenta: ${cuenta.nombre}` : "; Sin cuenta asignada";
+  pushMovimiento(DB, deposito, "creacion", `Depósito: $${deposito.monto.toFixed(2)} (${forma_pago})${destino}`, usuario);
 
   // Comprobante OPCIONAL: si Drive falla, el depósito ya quedó registrado.
   if (buffer) {
@@ -204,6 +221,17 @@ function cancelarDeposito(DB, id, motivo, usuario, alcance) {
   return d;
 }
 
+/** Operación global: la ruta exige administrar_cuentas y alcance global. */
+function asignarCuentaDeposito(DB, id, cuentaId, usuario) {
+  const deposito = buscarConGuardia(DB, id, { verTodas: true, sucursalId: null });
+  if (deposito.estatus !== "activo") throw new Error("El depósito debe estar activo para asignarle cuenta");
+  if (deposito.cuenta_id != null) throw new Error("Ese depósito ya tiene cuenta — no se puede cambiar");
+  const cuenta = buscarCuentaActiva(DB, cuentaId);
+  deposito.cuenta_id = cuenta.id;
+  pushMovimiento(DB, deposito, "cuenta", `Cuenta asignada: ${cuenta.nombre}`, usuario);
+  return deposito;
+}
+
 function enRango(fecha, desde, hasta) {
   if (desde && fecha < desde) return false;
   if (hasta && fecha > hasta) return false;
@@ -217,11 +245,15 @@ function listarDepositos(DB, filtros, alcance) {
   lista = lista.filter((d) => enRango(d.fecha, fecha_inicio, fecha_fin));
   if (estatus) lista = lista.filter((d) => d.estatus === estatus);
   return lista
-    .map((d) => ({ ...d, sucursal_nombre: nombreSucursal(d.sucursal_id) }))
+    .map((d) => ({
+      ...d, sucursal_nombre: nombreSucursal(d.sucursal_id),
+      cuenta_nombre: DB.cuenta_comun.cuentas?.find((c) => c.id === d.cuenta_id)?.nombre ?? null,
+    }))
     .sort((a, b) => b.fecha_hora.localeCompare(a.fecha_hora));
 }
 
 module.exports = {
   crearDeposito, cancelarDeposito, adjuntarComprobante, listarDepositos, buscarConGuardia,
+  asignarCuentaDeposito,
   FORMAS_PAGO_DEPOSITO, MIME_VALIDOS, TAMANO_MAXIMO_BYTES,
 };
