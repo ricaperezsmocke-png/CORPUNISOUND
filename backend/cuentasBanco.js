@@ -82,17 +82,27 @@ function editarCuenta(DB, id, cambios, usuario) {
   return cuenta;
 }
 
-function capturarSaldoInicial(DB, id, { saldo, fecha, motivo }, usuario) {
-  const cuenta = buscarCuenta(DB, id);
+/** Saldo de banco: importe válido que puede ser 0 o negativo (sobregiro). */
+function exigirSaldo(saldo, descripcion) {
   if ((typeof saldo !== "number" && typeof saldo !== "string") || (typeof saldo === "string" && !saldo.trim())) {
     throw new Error("El saldo debe ser un importe válido");
   }
-  const importe = exigirImporte(Number(saldo), "saldo inicial");
+  return exigirImporte(Number(saldo), descripcion);
+}
+
+function exigirFechaNoFutura(fecha) {
   const fechaValida = typeof fecha === "string" && /^\d{4}-\d{2}-\d{2}$/.test(fecha);
   const dia = fechaValida ? new Date(`${fecha}T00:00:00Z`) : new Date(NaN);
   if (!Number.isFinite(dia.getTime()) || dia.toISOString().slice(0, 10) !== fecha || fecha > fechaLocal()) {
     throw new Error("La fecha debe ser válida, en formato YYYY-MM-DD y no futura");
   }
+  return fecha;
+}
+
+function capturarSaldoInicial(DB, id, { saldo, fecha, motivo }, usuario) {
+  const cuenta = buscarCuenta(DB, id);
+  const importe = exigirSaldo(saldo, "saldo inicial");
+  exigirFechaNoFutura(fecha);
   const razon = typeof motivo === "string" ? motivo.trim() : "";
   if (cuenta.saldo_inicial != null && !razon) throw new Error("El motivo es obligatorio para corregir el saldo inicial");
   const anterior = cuenta.saldo_inicial == null
@@ -204,8 +214,185 @@ function listarMovimientosCuenta(DB, { cuenta_id, fecha_inicio, fecha_fin, estat
   });
 }
 
+const centavos = (importe) => Math.round(Number(importe) * 100);
+const enRango = (fecha, desde, hasta) => (!desde || fecha >= desde) && (!hasta || fecha <= hasta);
+
+/** Efecto en centavos de un movimiento activo sobre la cuenta (0 si no la toca). */
+function efectoMovimiento(m, cuentaId) {
+  if (m.estatus !== "activo") return 0;
+  if (m.direccion === "ENTRADA" && m.cuenta_id === cuentaId) return centavos(m.monto);
+  if (m.direccion === "SALIDA" && m.cuenta_id === cuentaId) return -centavos(m.monto);
+  if (m.direccion === "TRASPASO") {
+    if (m.cuenta_id === cuentaId) return -centavos(m.monto);
+    if (m.cuenta_destino_id === cuentaId) return centavos(m.monto);
+  }
+  return 0;
+}
+
+/**
+ * Saldo que el sistema espera en la cuenta al cierre de `hastaFecha`. Se calcula al vuelo y nunca
+ * se guarda. `null` si la cuenta no tiene saldo inicial: nunca un $0 inventado. Solo cuenta lo
+ * fechado DESPUÉS del saldo inicial (que es el saldo al cierre de ese día). Suma en centavos.
+ */
+function saldoCalculado(DB, cuentaId, hastaFecha = fechaLocal()) {
+  const cuenta = buscarCuenta(DB, cuentaId);
+  if (cuenta.saldo_inicial == null) return null;
+  const cuentaEnSaldo = (fecha) => fecha > cuenta.saldo_inicial_fecha && fecha <= hastaFecha;
+  let total = centavos(cuenta.saldo_inicial);
+  for (const d of DB.cuenta_comun.depositos || []) {
+    if (d.estatus === "activo" && d.cuenta_id != null && Number(d.cuenta_id) === cuenta.id && cuentaEnSaldo(d.fecha)) {
+      total += centavos(d.monto);
+    }
+  }
+  for (const m of DB.cuenta_comun.movimientos_cuenta) {
+    if (cuentaEnSaldo(m.fecha)) total += efectoMovimiento(m, cuenta.id);
+  }
+  return total / 100;
+}
+
+/** La captura activa más reciente: mayor fecha; en la misma fecha, la capturada al último. */
+function ultimoSaldoReal(DB, cuentaId) {
+  let ultimo = null;
+  for (const s of DB.cuenta_comun.saldos_banco || []) {
+    if (s.cuenta_id !== cuentaId || s.estatus !== "activo") continue;
+    const mismaFechaMasNueva = s.fecha === ultimo?.fecha
+      && (s.fecha_hora > ultimo.fecha_hora || (s.fecha_hora === ultimo.fecha_hora && s.id > ultimo.id));
+    if (!ultimo || s.fecha > ultimo.fecha || mismaFechaMasNueva) ultimo = s;
+  }
+  return ultimo;
+}
+
+/**
+ * Saldo real del banco al cierre de `fecha`, capturado por el contador. El comprobante es
+ * OPCIONAL: el registro se guarda ANTES de tocar Drive y una falla de Drive no lo bloquea.
+ */
+async function capturarSaldoBanco(DB, cuentaId, { saldo, fecha, nota, archivo } = {}, usuario, drive) {
+  const cuenta = buscarCuenta(DB, cuentaId);
+  if (cuenta.saldo_inicial == null) {
+    throw new Error("La cuenta no tiene saldo inicial — captúralo antes de capturar el saldo del banco");
+  }
+  const importe = exigirSaldo(saldo, "saldo del banco");
+  exigirFechaNoFutura(fecha);
+  if (fecha < cuenta.saldo_inicial_fecha) {
+    throw new Error(`La fecha no puede ser anterior a la del saldo inicial (${cuenta.saldo_inicial_fecha})`);
+  }
+  if (nota != null && typeof nota !== "string") throw new Error("La nota debe ser texto");
+  let buffer = null;
+  if (archivo && archivo.contenido_base64) {
+    if (!["application/pdf", "image/jpeg", "image/png"].includes(archivo.tipo_mime)) {
+      throw new Error("Tipo de archivo no permitido — solo PDF, JPG o PNG");
+    }
+    buffer = Buffer.from(String(archivo.contenido_base64), "base64");
+    if (buffer.length > 10 * 1024 * 1024) throw new Error("El archivo no puede pesar más de 10 MB");
+    if (!buffer.length) buffer = null;
+  }
+  const actor = { id: usuario?.id ?? null, nombre: usuario?.nombre || "—" };
+
+  // Id SÍNCRONO + push ANTES de cualquier await.
+  const comun = DB.cuenta_comun;
+  const maxExistente = comun.saldos_banco.reduce((max, s) => Math.max(max, s.id), 0);
+  const id = Math.max(comun.ultimo_id_saldo_banco || 0, maxExistente) + 1;
+  comun.ultimo_id_saldo_banco = id;
+  const registro = {
+    id, cuenta_id: cuenta.id, fecha, saldo: Math.round(importe * 100) / 100, nota: (nota || "").trim(),
+    nombre_archivo: null, drive_file_id: null, drive_link: null,
+    usuario_id: actor.id, usuario_nombre: actor.nombre, fecha_hora: new Date().toISOString(),
+    estatus: "activo", motivo_cancelacion: null,
+  };
+  comun.saldos_banco.push(registro);
+  bitacora(DB, "saldo_banco", id, "creacion", `${cuenta.nombre}: $${registro.saldo.toFixed(2)} al cierre del ${fecha}`, actor);
+
+  if (buffer) {
+    const nombre_archivo = typeof archivo.nombre_archivo === "string" ? archivo.nombre_archivo : "estado de cuenta";
+    try {
+      const carpetaId = await drive.asegurarCarpetaCuentaBanco(DB, cuenta);
+      const subido = await drive.subirArchivoADrive(DB, {
+        nombre: `Saldo ${fecha} - ${nombre_archivo}`, mimeType: archivo.tipo_mime, contenidoBuffer: buffer, carpetaId,
+      });
+      if (subido?.id && subido.webViewLink) {
+        registro.nombre_archivo = nombre_archivo;
+        registro.drive_file_id = subido.id;
+        registro.drive_link = subido.webViewLink;
+      }
+    } catch {
+      // Drive caído: el saldo queda registrado sin comprobante. No se bloquea.
+    }
+  }
+  return registro;
+}
+
+function cancelarSaldoBanco(DB, id, motivo, usuario) {
+  const numero = (typeof id === "number" || (typeof id === "string" && id.trim())) ? Number(id) : NaN;
+  const registro = (DB.cuenta_comun.saldos_banco || []).find((s) => s.id === numero);
+  if (!registro) throw new Error("Saldo del banco no encontrado");
+  if (registro.estatus === "cancelado") throw new Error("Ese saldo del banco ya está cancelado");
+  const razon = textoObligatorio(motivo, "motivo de cancelación");
+  registro.estatus = "cancelado";
+  registro.motivo_cancelacion = razon;
+  bitacora(DB, "saldo_banco", registro.id, "cancelacion",
+    `Saldo de $${registro.saldo.toFixed(2)} al ${registro.fecha} cancelado: ${razon}`, usuario);
+  return registro;
+}
+
+/**
+ * Por cuenta: saldo calculado a hoy, último saldo real activo y la diferencia real − calculado A LA
+ * FECHA del real. La diferencia es una señal para revisar: a propósito no trae ningún campo que
+ * nombre a un responsable (spec §2, anti-metas).
+ */
+function resumenCuentas(DB, hoy = fechaLocal()) {
+  return DB.cuenta_comun.cuentas.map((cuenta) => {
+    const real = ultimoSaldoReal(DB, cuenta.id);
+    const calculado = real ? saldoCalculado(DB, cuenta.id, real.fecha) : null;
+    const diferencia = real && calculado != null ? (centavos(real.saldo) - centavos(calculado)) / 100 : null;
+    return {
+      ...cuenta,
+      saldo_calculado: saldoCalculado(DB, cuenta.id, hoy),
+      ultimo_saldo_real: real ? { fecha: real.fecha, saldo: real.saldo, capturado_por: real.usuario_nombre } : null,
+      calculado_a_esa_fecha: calculado,
+      diferencia,
+    };
+  });
+}
+
+/** Renglones de la cuenta (depósitos y movimientos) por `fecha_hora`. Los cancelados salen, no suman. */
+function detalleCuenta(DB, cuentaId, { fecha_inicio, fecha_fin } = {}) {
+  const cuenta = buscarCuenta(DB, cuentaId);
+  const suma = (r) => r.estatus === "activo" && cuenta.saldo_inicial_fecha != null && r.fecha > cuenta.saldo_inicial_fecha;
+  const nombreCuenta = (id) => DB.cuenta_comun.cuentas.find((c) => c.id === id)?.nombre ?? null;
+  const renglones = [];
+  for (const d of DB.cuenta_comun.depositos || []) {
+    if (d.cuenta_id == null || Number(d.cuenta_id) !== cuenta.id || !enRango(d.fecha, fecha_inicio, fecha_fin)) continue;
+    const sucursal = DB.pos?.sucursales?.find((s) => s.id === d.sucursal_id)?.nombre || "—";
+    renglones.push({
+      origen: "deposito", id: d.id, folio: d.folio, fecha: d.fecha, fecha_hora: d.fecha_hora,
+      tipo: "DEPOSITO", etiqueta: `Depósito de ${sucursal}`, descripcion: d.referencia || d.nota || "",
+      signo: "+", monto: d.monto, cuenta_contraria: null, usuario_nombre: d.usuario_nombre,
+      estatus: d.estatus, motivo_cancelacion: d.motivo_cancelacion ?? null, drive_link: d.drive_link ?? null,
+      suma_al_saldo: suma(d),
+    });
+  }
+  for (const m of DB.cuenta_comun.movimientos_cuenta) {
+    const sale = m.cuenta_id === cuenta.id;
+    const entra = m.direccion === "TRASPASO" && m.cuenta_destino_id === cuenta.id;
+    if ((!sale && !entra) || !enRango(m.fecha, fecha_inicio, fecha_fin)) continue;
+    const positivo = m.direccion === "ENTRADA" || entra;
+    renglones.push({
+      origen: "movimiento", id: m.id, folio: m.folio, fecha: m.fecha, fecha_hora: m.fecha_hora,
+      tipo: m.tipo, etiqueta: TIPOS_MOVIMIENTO.find((t) => t.tipo === m.tipo)?.etiqueta || m.tipo,
+      descripcion: m.descripcion, signo: positivo ? "+" : "-", monto: m.monto,
+      cuenta_contraria: m.direccion === "TRASPASO" ? nombreCuenta(entra ? m.cuenta_id : m.cuenta_destino_id) : null,
+      usuario_nombre: m.usuario_nombre, estatus: m.estatus, motivo_cancelacion: m.motivo_cancelacion ?? null,
+      drive_link: m.drive_link ?? null, suma_al_saldo: suma(m),
+    });
+  }
+  renglones.sort((a, b) => String(a.fecha_hora).localeCompare(String(b.fecha_hora))
+    || a.origen.localeCompare(b.origen) || a.id - b.id);
+  return { cuenta, renglones };
+}
+
 module.exports = {
   crearCuenta, editarCuenta, capturarSaldoInicial, buscarCuenta, opcionesDeCuenta,
   TIPOS_MOVIMIENTO, bitacora,
   crearMovimientoCuenta, cancelarMovimientoCuenta, listarMovimientosCuenta,
+  saldoCalculado, capturarSaldoBanco, cancelarSaldoBanco, resumenCuentas, detalleCuenta,
 };
