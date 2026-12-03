@@ -419,7 +419,13 @@ function historialCuenta(DB, cuentaId) {
     return false;
   }).map((r) => fila(r, r.entidad));
   for (const r of comun.deposito_movimientos || []) {
-    if (r.tipo === "cuenta" && depositos.has(Number(r.deposito_id))) filas.push(fila(r, "deposito"));
+    if (r.tipo !== "cuenta" || !depositos.has(Number(r.deposito_id))) continue;
+    const registro = fila(r, "deposito");
+    const deposito = (comun.depositos || []).find((d) => Number(d.id) === Number(r.deposito_id));
+    if (deposito?.folio && deposito.monto != null) {
+      registro.descripcion = `${deposito.folio} ($${Number(deposito.monto).toFixed(2)}): ${r.descripcion}`;
+    }
+    filas.push(registro);
   }
   return filas.sort((a, b) => b.fecha.localeCompare(a.fecha));
 }

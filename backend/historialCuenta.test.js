@@ -106,3 +106,18 @@ test("historial: orden descendente entre fuentes, forma exacta y lectura sin mut
 test("historial: cuenta inexistente usa buscarCuenta", () => {
   assert.throws(() => historialCuenta(prepararDB(), 999), /Cuenta no encontrada/);
 });
+
+test("historial: asignacion muestra folio y monto del deposito sin mutar datos", () => {
+  const DB = prepararDB();
+  DB.cuenta_comun.depositos.push(
+    { id: 9, folio: "DEP-0009", monto: 999, estatus: "activo", cuenta_id: 2 },
+    { id: 3, folio: "DEP-0003", monto: 1250.5, estatus: "activo", cuenta_id: null },
+  );
+  asignarCuentaDeposito(DB, 3, 1, usuario);
+  DB.cuenta_comun.deposito_movimientos[0].deposito_id = "3";
+  const antes = structuredClone(DB);
+  const filas = historialCuenta(DB, 1).filter((r) => r.origen === "deposito");
+  assert.equal(filas.length, 1);
+  assert.equal(filas[0].descripcion, "DEP-0003 ($1250.50): Cuenta asignada: Principal");
+  assert.deepEqual(DB, antes);
+});
