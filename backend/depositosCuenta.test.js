@@ -2,6 +2,26 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { crearCuenta, editarCuenta } = require("./cuentasBanco");
 const { crearDeposito, cancelarDeposito, asignarCuentaDeposito, listarDepositos } = require("./depositos");
+const { TOPE_IMPORTE } = require("./importes");
+
+test("rechaza montos que redondean a cero sin consumir folio y conserva 250.10", async () => {
+  const DB = prepararDB();
+  const antes = JSON.stringify(DB.cuenta_comun);
+  await assert.rejects(crearDeposito(DB, { ...datos, monto: 0.001 }, 1, usuario, driveFalso), /mayor que cero/);
+  assert.equal(JSON.stringify(DB.cuenta_comun), antes);
+  const deposito = await crearDeposito(DB, datos, 1, usuario, driveFalso);
+  assert.equal(deposito.folio, "DEP-0001");
+  assert.equal(deposito.monto, 250.10);
+});
+
+test("rechaza depósitos mayores al tope de importes antes de reservar folio", async () => {
+  const DB = prepararDB();
+  const antes = JSON.stringify(DB.cuenta_comun);
+  await assert.rejects(
+    crearDeposito(DB, { ...datos, monto: TOPE_IMPORTE + 1 }, 1, usuario, driveFalso), /cifra que el sistema no puede registrar/
+  );
+  assert.equal(JSON.stringify(DB.cuenta_comun), antes);
+});
 
 const usuario = { id: 7, nombre: "Ana" };
 const alcance = { verTodas: true, sucursalId: null };

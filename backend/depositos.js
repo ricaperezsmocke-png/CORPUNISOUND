@@ -8,6 +8,7 @@
 
 const { dentroDeAlcance } = require("./auth");
 const { fechaLocal } = require("./fechas");
+const { exigirImporte } = require("./importes");
 const { buscarCuenta, opcionesDeCuenta } = require("./cuentasBanco");
 
 const FORMAS_PAGO_DEPOSITO = ["EFECTIVO", "TRANSFERENCIA"];
@@ -57,6 +58,8 @@ function buscarCuentaActiva(DB, id) {
 async function crearDeposito(DB, datos, sucursalId, usuario, drive) {
   const monto = Number(datos.monto);
   if (!Number.isFinite(monto) || monto <= 0) throw new Error("El monto debe ser un número mayor que cero");
+  const montoRedondeado = redondear(exigirImporte(monto, "el depósito"));
+  if (montoRedondeado <= 0) throw new Error("El monto debe ser un número mayor que cero");
 
   const forma_pago = (datos.forma_pago || "").toUpperCase();
   if (!FORMAS_PAGO_DEPOSITO.includes(forma_pago)) throw new Error("Elige una forma de pago válida");
@@ -92,7 +95,7 @@ async function crearDeposito(DB, datos, sucursalId, usuario, drive) {
   const deposito = {
     id: nuevoId, folio,
     fecha: fechaLocal(ahora), fecha_hora: ahora,
-    sucursal_id, monto: redondear(monto), forma_pago, cuenta_id: cuenta?.id ?? null,
+    sucursal_id, monto: montoRedondeado, forma_pago, cuenta_id: cuenta?.id ?? null,
     referencia: (datos.referencia || "").trim(),
     nota: (datos.nota || "").trim(),
     nombre_archivo: null, drive_file_id: null, drive_link: null,
