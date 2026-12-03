@@ -110,7 +110,102 @@ function opcionesDeCuenta(DB) {
     .map(({ id, nombre, banco, ultimos4 }) => ({ id, nombre, banco, ultimos4 }));
 }
 
+function exigirCuentaActiva(DB, id) {
+  const cuenta = buscarCuenta(DB, id);
+  if (cuenta.activa !== true) throw new Error("La cuenta debe estar activa");
+  return cuenta;
+}
+
+async function crearMovimientoCuenta(DB, datos, usuario, drive) {
+  const tipo = TIPOS_MOVIMIENTO.find((opcion) => opcion.tipo === datos.tipo);
+  if (!tipo) throw new Error("Elige un tipo de movimiento válido");
+  const cuenta = exigirCuentaActiva(DB, datos.cuenta_id);
+  const destino = tipo.tipo === "TRASPASO" ? exigirCuentaActiva(DB, datos.cuenta_destino_id) : null;
+  if (destino?.id === cuenta.id) throw new Error("La cuenta destino debe ser distinta de la cuenta origen");
+  if ((typeof datos.monto !== "number" && typeof datos.monto !== "string") || !String(datos.monto).trim()) {
+    throw new Error("El monto debe ser un importe válido");
+  }
+  const importe = exigirImporte(Number(datos.monto), "el movimiento de cuenta");
+  const monto = Math.round(importe * 100) / 100;
+  if (importe <= 0 || monto <= 0) throw new Error("El monto debe ser mayor que cero");
+  const descripcion = textoObligatorio(datos.descripcion, "campo descripción");
+  const referencia = typeof datos.referencia === "string" ? datos.referencia.trim() : "";
+  const archivo = datos.archivo;
+  if (!archivo || typeof archivo.contenido_base64 !== "string" || !archivo.contenido_base64) {
+    throw new Error("El comprobante es obligatorio");
+  }
+  if (!["application/pdf", "image/jpeg", "image/png"].includes(archivo.tipo_mime)) {
+    throw new Error("Tipo de archivo no permitido — solo PDF, JPG o PNG");
+  }
+  const buffer = Buffer.from(archivo.contenido_base64, "base64");
+  if (!buffer.length) throw new Error("El comprobante está vacío o no es válido");
+  if (buffer.length > 10 * 1024 * 1024) throw new Error("El archivo no puede pesar más de 10 MB");
+  const nombre_archivo = typeof archivo.nombre_archivo === "string" ? archivo.nombre_archivo : "comprobante";
+  const mimeType = archivo.tipo_mime;
+  const actor = { id: usuario?.id ?? null, nombre: usuario?.nombre || "—" };
+
+  // Reserva síncrona: las subidas concurrentes y las fallidas consumen folios distintos.
+  const comun = DB.cuenta_comun;
+  const maxExistente = comun.movimientos_cuenta.reduce((max, m) => Math.max(max, m.id), 0);
+  const id = Math.max(comun.ultimo_id_movimiento_cuenta || 0, maxExistente) + 1;
+  comun.ultimo_id_movimiento_cuenta = id;
+  const folio = `MCB-${String(id).padStart(4, "0")}`;
+  let subido;
+  let causa = "Drive";
+  try {
+    const carpetaId = await drive.asegurarCarpetaCuentaBanco(DB, cuenta);
+    subido = await drive.subirArchivoADrive(DB, {
+      nombre: `${folio} - ${descripcion} - ${nombre_archivo}`,
+      mimeType, contenidoBuffer: buffer, carpetaId,
+    });
+    if (!subido?.id || !subido.webViewLink) {
+      throw new Error("Drive no confirmó la subida del comprobante — inténtalo de nuevo");
+    }
+    causa = "cuenta desactivada";
+    exigirCuentaActiva(DB, cuenta.id);
+    if (destino) exigirCuentaActiva(DB, destino.id);
+  } catch (error) {
+    bitacora(DB, "movimiento", id, "folio_sin_usar",
+      `${folio} sin usar por ${causa}: ${error.message || String(error)}`, actor);
+    throw error;
+  }
+  const ahora = new Date().toISOString();
+  const movimiento = {
+    id, folio, fecha: fechaLocal(ahora), fecha_hora: ahora,
+    tipo: tipo.tipo, direccion: tipo.direccion, cuenta_id: cuenta.id, cuenta_destino_id: destino?.id ?? null,
+    monto, descripcion, referencia, nombre_archivo, drive_file_id: subido.id, drive_link: subido.webViewLink,
+    usuario_id: actor.id, usuario_nombre: actor.nombre, estatus: "activo", motivo_cancelacion: null,
+  };
+  comun.movimientos_cuenta.push(movimiento);
+  bitacora(DB, "movimiento", id, "creacion",
+    `${folio}: ${tipo.etiqueta} — $${monto.toFixed(2)} — ${cuenta.nombre}${destino ? ` → ${destino.nombre}` : ""}`, actor);
+  return movimiento;
+}
+
+function cancelarMovimientoCuenta(DB, id, motivo, usuario) {
+  const numero = (typeof id === "number" || (typeof id === "string" && id.trim())) ? Number(id) : NaN;
+  const movimiento = DB.cuenta_comun.movimientos_cuenta.find((m) => m.id === numero);
+  if (!movimiento) throw new Error("Movimiento no encontrado");
+  if (movimiento.estatus === "cancelado") throw new Error("Ese movimiento ya está cancelado");
+  const razon = textoObligatorio(motivo, "motivo de cancelación");
+  movimiento.estatus = "cancelado";
+  movimiento.motivo_cancelacion = razon;
+  bitacora(DB, "movimiento", movimiento.id, "cancelacion", `${movimiento.folio} cancelado: ${razon}`, usuario);
+  return movimiento;
+}
+
+function listarMovimientosCuenta(DB, { cuenta_id, fecha_inicio, fecha_fin, estatus } = {}) {
+  return DB.cuenta_comun.movimientos_cuenta.filter((m) => {
+    if (cuenta_id != null && m.cuenta_id !== Number(cuenta_id) && m.cuenta_destino_id !== Number(cuenta_id)) return false;
+    if (fecha_inicio && m.fecha < fecha_inicio) return false;
+    if (fecha_fin && m.fecha > fecha_fin) return false;
+    if (estatus && m.estatus !== estatus) return false;
+    return true;
+  });
+}
+
 module.exports = {
   crearCuenta, editarCuenta, capturarSaldoInicial, buscarCuenta, opcionesDeCuenta,
   TIPOS_MOVIMIENTO, bitacora,
+  crearMovimientoCuenta, cancelarMovimientoCuenta, listarMovimientosCuenta,
 };
