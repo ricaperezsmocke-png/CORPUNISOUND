@@ -2586,6 +2586,12 @@ app.get("/api/cuentas-banco", requiereLogin, permisoCuentas("ver_tablero_negocio
 app.post("/api/cuentas-banco", requiereLogin, permisoCuentas("administrar_cuentas"), globalCuentas,
   conError400((req) => crearCuenta(DB, req.body || {}, req.usuarioToken)));
 
+app.get("/api/cuentas-banco/:id/historial", requiereLogin, permisoCuentas("ver_tablero_negocio"), globalCuentas, (req, res) => {
+  try {
+    res.json(require("./cuentasBanco").historialCuenta(DB, req.params.id));
+  } catch (e) { res.status(404).json({ error: e.message }); }
+});
+
 app.get("/api/cuentas-banco/:id/detalle", requiereLogin, permisoCuentas("ver_tablero_negocio"), globalCuentas, (req, res) => {
   try {
     const { fecha_inicio, fecha_fin } = req.query;

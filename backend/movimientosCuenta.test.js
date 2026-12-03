@@ -222,3 +222,16 @@ test("Drive crea raíz y subcarpeta de cuenta y reutiliza sus ids", async (t) =>
   assert.equal(await asegurarCarpetaCuentaBanco(DB, cuenta), "cuenta");
   assert.equal(creadas.length, 2);
 });
+
+test("folio sin usar conserva cuenta origen y destino solo si es traspaso", async () => {
+  for (const extra of [{}, { tipo: "TRASPASO", cuenta_destino_id: "2" }]) {
+    const DB = prepararDB();
+    await assert.rejects(crearMovimientoCuenta(DB, { ...datos, ...extra }, usuario, {
+      asegurarCarpetaCuentaBanco: async () => { throw new Error("Drive caído"); },
+    }), /Drive caído/);
+    const r = DB.cuenta_comun.bitacora_cuentas.at(-1);
+    assert.equal(r.cuenta_id, 1);
+    assert.equal(r.cuenta_destino_id, extra.tipo ? 2 : undefined);
+    assert.equal(r.tipo, "folio_sin_usar");
+  }
+});

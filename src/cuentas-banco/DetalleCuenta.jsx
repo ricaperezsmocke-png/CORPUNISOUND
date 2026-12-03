@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, Ban, Download, FileText, Plus } from "lucide-react";
 import { apiFetch } from "../api";
 import { hoyLocal } from "../fechas";
-import { pedirDato } from "../cargaSegura";
+import { pedirDato, pedirLista } from "../cargaSegura";
 import { descargarCSV } from "../reportes/exportarCSV.js";
 import {
   pesos, terminacion, rangoDelMes, textoDiferencia, SIN_SALDO_INICIAL, respuestaOError, inputCls, etiquetaCls,
@@ -31,6 +31,7 @@ export default function DetalleCuenta({ resumen, puede, recarga, onVolver, onReg
   const [motivo, setMotivo] = useState("");
   const [errorCancelar, setErrorCancelar] = useState(null);
   const [enviando, setEnviando] = useState(false);
+  const [cambiosHistorial, setCambiosHistorial] = useState(0);
   const enCurso = useRef(false);
 
   const cargar = useCallback(async () => {
@@ -66,6 +67,7 @@ export default function DetalleCuenta({ resumen, puede, recarga, onVolver, onReg
       const folio = cancelando.folio;
       setCancelando(null);
       setMotivo("");
+      setCambiosHistorial((n) => n + 1);
       cargar();
       onCambio(`Movimiento ${folio} cancelado`);
     } catch (err) {
@@ -92,7 +94,7 @@ export default function DetalleCuenta({ resumen, puede, recarga, onVolver, onReg
   const diferencia = textoDiferencia(resumen.diferencia);
 
   return (
-    <div className="flex flex-col min-h-0">
+    <div className="flex flex-col min-h-0 min-w-0 max-w-full">
       <div className="neu rounded-none px-4 py-3 flex flex-wrap gap-3 items-end shrink-0">
         <button type="button" onClick={onVolver} className={botonBarraCls}><ArrowLeft size={15} /> Cuentas</button>
         <div className="min-w-0">
@@ -178,6 +180,7 @@ export default function DetalleCuenta({ resumen, puede, recarga, onVolver, onReg
         <p className="text-[11px] text-slate-400">
           Los depósitos se cancelan desde Estado de Cuenta. Los renglones tachados están cancelados y no suman.
         </p>
+        <HistorialCuenta key={resumen.id} cuentaId={resumen.id} recarga={recarga} cambios={cambiosHistorial} />
       </div>
 
       {cancelando && (
@@ -210,6 +213,44 @@ export default function DetalleCuenta({ resumen, puede, recarga, onVolver, onReg
         </div>
       )}
     </div>
+  );
+}
+
+const ETIQUETAS_HISTORIAL = {
+  cuenta: { creacion: "Creación de la cuenta", edicion: "Edición de la cuenta", saldo_inicial: "Saldo inicial" },
+  movimiento: { creacion: "Movimiento registrado", cancelacion: "Cancelación de movimiento", folio_sin_usar: "Folio sin usar" },
+  saldo_banco: { creacion: "Saldo del banco", cancelacion: "Cancelación de saldo del banco" },
+  deposito: { cuenta: "Cuenta asignada a depósito" },
+};
+
+function HistorialCuenta({ cuentaId, recarga, cambios }) {
+  const [estado, setEstado] = useState({ datos: null, error: null });
+  useEffect(() => {
+    let vigente = true;
+    pedirLista(() => apiFetch(`/cuentas-banco/${cuentaId}/historial`), "el historial de la cuenta")
+      .then((resultado) => { if (vigente) setEstado(resultado); });
+    return () => { vigente = false; };
+  }, [cuentaId, recarga, cambios]);
+
+  return (
+    <section className="neu rounded-xl p-3 min-w-0 max-w-full" aria-label="Historial">
+      <h3 className="font-semibold text-slate-700">Historial</h3>
+      <p className="text-sm text-slate-500 mb-3">Todo cambio a esta cuenta queda aquí y no se puede borrar.</p>
+      {estado.error && <div role="alert" className={errorCajaCls}>{estado.error}</div>}
+      {!estado.datos && !estado.error && <p className="text-sm text-slate-500">Cargando historial...</p>}
+      {!estado.error && estado.datos?.length === 0 && <p className="text-sm text-slate-500">Sin cambios registrados.</p>}
+      <ol className="space-y-3">
+        {(estado.datos || []).map((r, i) => (
+          <li key={i} className="border-t border-slate-200 pt-3 text-sm [overflow-wrap:anywhere]">
+            <div className="font-medium text-slate-700">{ETIQUETAS_HISTORIAL[r.origen]?.[r.tipo] || r.tipo}</div>
+            <div className="text-xs text-slate-500">
+              <time dateTime={r.fecha}>{new Date(r.fecha).toLocaleString("es-MX")}</time> · {r.usuario}
+            </div>
+            <p className="mt-1 text-slate-600 whitespace-pre-wrap">{r.descripcion}</p>
+          </li>
+        ))}
+      </ol>
+    </section>
   );
 }
 

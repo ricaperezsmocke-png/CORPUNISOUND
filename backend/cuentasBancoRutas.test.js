@@ -221,3 +221,20 @@ test("errores de validación responden 400 sin guardar", async () => {
   assert.equal(r.estado, 400);
   assert.equal(app.DB.cuenta_comun.movimientos_cuenta.length, antes);
 });
+
+test("historial exige permiso propio y alcance global; admin ve datos y cuenta inexistente da 404", async () => {
+  const ruta = "/api/cuentas-banco/1/historial";
+  const sinPermiso = await llamar("sin_ver_tablero_negocio", "GET", ruta);
+  assert.equal(sinPermiso.estado, 403);
+  assert.match(sinPermiso.cuerpo.error, /ver_tablero_negocio/);
+  const sinGlobal = await llamar("sinGlobal", "GET", ruta);
+  assert.equal(sinGlobal.estado, 403);
+  assert.match(sinGlobal.cuerpo.error, /alcance global/);
+  const admin = await llamar("admin", "GET", ruta);
+  assert.equal(admin.estado, 200);
+  assert.ok(Array.isArray(admin.cuerpo));
+  assert.ok(admin.cuerpo.some((r) => r.tipo === "saldo_inicial" && r.usuario === "Contador"));
+  const inexistente = await llamar("admin", "GET", "/api/cuentas-banco/999/historial");
+  assert.equal(inexistente.estado, 404);
+  assert.equal(inexistente.cuerpo.error, "Cuenta no encontrada");
+});

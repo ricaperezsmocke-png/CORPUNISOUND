@@ -13,12 +13,12 @@ const TIPOS_MOVIMIENTO = [
   { tipo: "TRASPASO", direccion: "TRASPASO", etiqueta: "Traspaso entre cuentas" },
 ];
 
-function bitacora(DB, entidad, entidad_id, tipo, descripcion, usuario) {
+function bitacora(DB, entidad, entidad_id, tipo, descripcion, usuario, extra = {}) {
   const registros = DB.cuenta_comun.bitacora_cuentas;
   registros.push({
     id: registros.reduce((max, r) => Math.max(max, r.id), 0) + 1,
     entidad, entidad_id, fecha: new Date().toISOString(),
-    usuario: usuario?.nombre || "—", tipo, descripcion,
+    usuario: usuario?.nombre || "—", tipo, descripcion, ...extra,
   });
 }
 
@@ -184,7 +184,8 @@ async function crearMovimientoCuenta(DB, datos, usuario, drive) {
     if (destino) exigirCuentaActiva(DB, destino.id);
   } catch (error) {
     bitacora(DB, "movimiento", id, "folio_sin_usar",
-      `${folio} sin usar por ${causa}: ${error.message || String(error)}`, actor);
+      `${folio} sin usar por ${causa}: ${error.message || String(error)}`, actor,
+      { cuenta_id: cuenta.id, ...(destino ? { cuenta_destino_id: destino.id } : {}) });
     throw error;
   }
   const ahora = new Date().toISOString();
@@ -398,9 +399,34 @@ function detalleCuenta(DB, cuentaId, { fecha_inicio, fecha_fin } = {}) {
   return { cuenta, renglones };
 }
 
+/** Auditoría completa de la cuenta, independiente del mes y del estatus de sus registros. */
+function historialCuenta(DB, cuentaId) {
+  const cuenta = buscarCuenta(DB, cuentaId);
+  const comun = DB.cuenta_comun;
+  const pertenece = (r) => Number(r?.cuenta_id) === cuenta.id || Number(r?.cuenta_destino_id) === cuenta.id;
+  const movimientos = new Set((comun.movimientos_cuenta || []).filter(pertenece).map((r) => Number(r.id)));
+  const saldos = new Set((comun.saldos_banco || [])
+    .filter((r) => Number(r.cuenta_id) === cuenta.id).map((r) => Number(r.id)));
+  const depositos = new Set((comun.depositos || [])
+    .filter((r) => Number(r.cuenta_id) === cuenta.id).map((r) => Number(r.id)));
+  const fila = (r, origen) => ({ fecha: r.fecha, usuario: r.usuario, origen, tipo: r.tipo, descripcion: r.descripcion });
+  const filas = (comun.bitacora_cuentas || []).filter((r) => {
+    if (r.entidad === "cuenta") return Number(r.entidad_id) === cuenta.id;
+    if (r.entidad === "saldo_banco") return saldos.has(Number(r.entidad_id));
+    if (r.entidad === "movimiento") {
+      return r.tipo === "folio_sin_usar" ? pertenece(r) : movimientos.has(Number(r.entidad_id));
+    }
+    return false;
+  }).map((r) => fila(r, r.entidad));
+  for (const r of comun.deposito_movimientos || []) {
+    if (r.tipo === "cuenta" && depositos.has(Number(r.deposito_id))) filas.push(fila(r, "deposito"));
+  }
+  return filas.sort((a, b) => b.fecha.localeCompare(a.fecha));
+}
+
 module.exports = {
   crearCuenta, editarCuenta, capturarSaldoInicial, buscarCuenta, opcionesDeCuenta,
   TIPOS_MOVIMIENTO, bitacora,
   crearMovimientoCuenta, cancelarMovimientoCuenta, listarMovimientosCuenta,
-  saldoCalculado, capturarSaldoBanco, cancelarSaldoBanco, resumenCuentas, detalleCuenta,
+  saldoCalculado, capturarSaldoBanco, cancelarSaldoBanco, resumenCuentas, detalleCuenta, historialCuenta,
 };
