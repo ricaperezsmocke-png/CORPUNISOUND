@@ -354,6 +354,13 @@ const DB = {
     depositos: [],
     deposito_movimientos: [],
     ultimo_id: 0,
+    cuentas: [],
+    movimientos_cuenta: [],
+    saldos_banco: [],
+    bitacora_cuentas: [],
+    ultimo_id_cuenta: 0,
+    ultimo_id_movimiento_cuenta: 0,
+    ultimo_id_saldo_banco: 0,
   },
   respaldos: {
     copias: [],

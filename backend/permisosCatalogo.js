@@ -175,6 +175,13 @@ const PERMISOS = [
   { clave: "registrar_depositos", etiqueta: "Registrar Depósito", modulo: "cuenta_comun", implementado: true },
   { clave: "cancelar_depositos", etiqueta: "Cancelar Depósito", modulo: "cuenta_comun", implementado: true },
 
+  // ---- Tablero del Negocio y Cuentas ----
+  { clave: "ver_tablero_negocio", etiqueta: "Ver Tablero del Negocio", modulo: "tablero_negocio", implementado: true },
+  { clave: "registrar_movimientos_cuenta", etiqueta: "Registrar Movimientos de Cuenta", modulo: "tablero_negocio", implementado: true },
+  { clave: "cancelar_movimientos_cuenta", etiqueta: "Cancelar Movimientos de Cuenta", modulo: "tablero_negocio", implementado: true },
+  { clave: "capturar_saldo_banco", etiqueta: "Capturar Saldo de Banco", modulo: "tablero_negocio", implementado: true },
+  { clave: "administrar_cuentas", etiqueta: "Administrar Cuentas", modulo: "tablero_negocio", implementado: true },
+
   // ---- Respaldos y punto de restauración ----
   { clave: "ver_respaldos",      etiqueta: "Ver Respaldos",       modulo: "respaldos", implementado: true },
   // "Respaldar ahora" ESCRIBE (registra una copia y sube un archivo con toda la
@@ -213,6 +220,7 @@ const MODULOS_SISTEMA = [
   { id: "reportes",  nombre: "Reportes" },
   { id: "gastos",    nombre: "Gastos" },
   { id: "cuenta_comun", nombre: "Estado de Cuenta" },
+  { id: "tablero_negocio", nombre: "Tablero del Negocio y Cuentas" },
   { id: "respaldos", nombre: "Respaldos" },
   { id: "radar_demanda", nombre: "Radar de Demanda" },
   { id: "supervision", nombre: "Supervisión de tiendas" },
