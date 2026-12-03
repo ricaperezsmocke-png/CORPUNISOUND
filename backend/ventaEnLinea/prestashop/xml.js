@@ -1,4 +1,4 @@
-const { XMLParser, XMLBuilder } = require('fast-xml-parser');
+const { XMLParser, XMLBuilder, XMLValidator } = require('fast-xml-parser');
 
 // Conversión entre el XML del webservice de PrestaShop y objetos JS, en la misma forma que su salida JSON:
 // - campos por idioma: [{ id: '1', value: 'texto' }]
@@ -85,14 +85,27 @@ const esSencillo = nodo => nodo === '' || typeof nodo === 'string'
   || (nodo && typeof nodo === 'object' && !Array.isArray(nodo) && Object.keys(nodo).every(k => k.startsWith('@_') || k === '#cdata'
     || k === '#text'));
 
-/** Devuelve el XML original con `cambios` (solo texto, solo campos sencillos que ya existen) y sin los campos `quitar`. */
-function cambiarXml(texto, cambios, { quitar = [] } = {}) {
+// Texto mezclado con CDATA o con nodos: este parser no conserva su orden, así que reescribirlo lo alteraría.
+function tieneMezcla(nodo) {
+  if (Array.isArray(nodo)) return nodo.some(tieneMezcla);
+  if (!nodo || typeof nodo !== 'object') return false;
+  const hijos = Object.keys(nodo).filter(k => !k.startsWith('@_'));
+  if ((hijos.includes('#text') || hijos.includes('#cdata')) && hijos.length > 1) return true;
+  if (Array.isArray(nodo['#cdata']) || Array.isArray(nodo['#text'])) return true;
+  return hijos.some(k => tieneMezcla(nodo[k]));
+}
+
+/** Devuelve el XML original con `cambios` (solo texto, solo campos sencillos que ya existen) y sin los campos `quitar`.
+ *  Falla cerrando (PS_RESPUESTA) con XML mal formado, con otro recurso que el esperado, o con texto mezclado. */
+function cambiarXml(texto, cambios, { quitar = [], recurso: esperado } = {}) {
+  if (typeof texto !== 'string' || XMLValidator.validate(texto) !== true) throw new Error('PS_RESPUESTA');
   let arbol;
   try { arbol = parserCrudo.parse(texto); } catch { throw new Error('PS_RESPUESTA'); }
   const raiz = arbol?.prestashop;
-  const recurso = raiz && typeof raiz === 'object' ? Object.keys(raiz).find(k => !k.startsWith('@_')) : null;
-  const nodo = recurso ? raiz[recurso] : null;
-  if (!nodo || typeof nodo !== 'object' || Array.isArray(nodo)) throw new Error('PS_RESPUESTA');
+  const recursos = raiz && typeof raiz === 'object' && !Array.isArray(raiz) ? Object.keys(raiz).filter(k => !k.startsWith('@_')) : [];
+  if (recursos.length !== 1 || (esperado && recursos[0] !== esperado)) throw new Error('PS_RESPUESTA');
+  const nodo = raiz[recursos[0]];
+  if (!nodo || typeof nodo !== 'object' || Array.isArray(nodo) || tieneMezcla(nodo)) throw new Error('PS_RESPUESTA');
   for (const campo of quitar) delete nodo[campo];
   for (const [campo, valor] of Object.entries(cambios)) {
     if (typeof valor !== 'string' || !Object.hasOwn(nodo, campo) || !esSencillo(nodo[campo])) throw new Error('PS_CAMBIO');

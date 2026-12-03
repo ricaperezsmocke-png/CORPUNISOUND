@@ -17,6 +17,8 @@ class ErrorPrestaShop extends Error {
 }
 
 const RECURSO = /^[a-z_]+(\/[1-9]\d{0,9})?$/;
+// Nodo que debe traer el documento de cada recurso que se escribe con cambiar().
+const SINGULAR = Object.freeze({ products: 'product', stock_availables: 'stock_available', categories: 'category' });
 
 function crearCliente({ url, llave, fetchImpl = fetch, timeoutMs = 15000 }) {
   // La llave viaja en cada petición: solo https. http únicamente para la página falsa en esta misma máquina.
@@ -82,15 +84,22 @@ function crearCliente({ url, llave, fetchImpl = fetch, timeoutMs = 15000 }) {
     },
     /** Leer-modificar-escribir sobre el MISMO documento (M5): GET en XML, cambia solo `cambios`, quita `quitar`, PUT.
      *  Devuelve los datos de antes (convertidos) para la bitácora. */
-    async cambiar(recurso, id, cambios, { quitar = [] } = {}) {
+    async cambiar(recurso, id, cambios, { quitar = [], antesDeEscribir = null } = {}) {
       if (!Number.isSafeInteger(Number(id)) || Number(id) < 1) throw new ErrorPrestaShop('PS_RECURSO');
       const { datos, texto } = await this.getXml(`${recurso}/${Number(id)}`);
       if (String(datos.id) !== String(Number(id))) throw new ErrorPrestaShop('PS_RESPUESTA');
       let cuerpo;
-      try { cuerpo = cambiarXml(texto, cambios, { quitar }); } catch (e) {
+      const singular = SINGULAR[recurso];
+      if (!singular) throw new ErrorPrestaShop('PS_RECURSO');
+      try { cuerpo = cambiarXml(texto, cambios, { quitar, recurso: singular }); } catch (e) {
         throw new ErrorPrestaShop(e?.message === 'PS_CAMBIO' ? 'PS_CAMBIO' : 'PS_RESPUESTA');
       }
-      await pedir('PUT', `${recurso}/${Number(id)}`, {}, cuerpo);
+      if (antesDeEscribir) antesDeEscribir();
+      const respuesta = await pedir('PUT', `${recurso}/${Number(id)}`, {}, cuerpo);
+      // Un 200 con <errors> (u otra cosa) no es una escritura confirmada: se exige el mismo recurso con el mismo id.
+      let confirmado;
+      try { confirmado = desdeXml(respuesta); } catch { throw new ErrorPrestaShop('PS_RESPUESTA'); }
+      if (confirmado.recurso !== singular || String(confirmado.datos?.id) !== String(Number(id))) throw new ErrorPrestaShop('PS_RESPUESTA');
       return datos;
     },
     /** POST de un recurso nuevo: `singular` es product, category… Devuelve los datos creados (con id). */

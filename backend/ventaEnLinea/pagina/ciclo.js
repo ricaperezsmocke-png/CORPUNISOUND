@@ -2,7 +2,7 @@ const crypto = require('node:crypto');
 const { construirCatalogo } = require('../catalogo');
 const { darDeAltaPendientes } = require('./alta');
 const { leerProductos, leerExistencias, tieneFoto, apagar, ponerExistencia } = require('./escribir');
-const { registrarAviso, ErrorPagina } = require('./registro');
+const { registrarAviso, resolverAviso, ErrorPagina } = require('./registro');
 
 // Ciclo de la página (Entrega 2). Parte 2a: da de alta lo autorizado (apagado), lee si ya tiene foto y APAGA todo lo que
 // esté prendido —lo nuestro y lo ajeno—, porque en 2a nada se vende todavía (G2 de la revisión). La Parte 2b cambia el
@@ -16,13 +16,16 @@ function guardarUltimo(sqlite, resumen) {
 
 /** Apaga uno sin cortar el ciclo: un error en un producto no deja prendidos a los demás (revisión 3-dic). */
 async function apagarSinCortar(cliente, sqlite, objetivo, cicloId, ahora) {
+  // Un ajeno no tiene clave: su aviso va por id (ps:<id>) para poder reintentarlo y cerrarlo después.
+  const claveAviso = objetivo.clave ?? `ps:${objetivo.idProduct}`;
   try {
     await apagar(cliente, sqlite, objetivo, cicloId, ahora);
+    resolverAviso(sqlite, 'ERROR_AL_APAGAR', claveAviso);
     return 'apagado';
   } catch (e) {
     if (e?.codigo === 'MANTENIMIENTO') throw e;
     const codigo = typeof e?.codigo === 'string' ? e.codigo : 'ERROR_INTERNO';
-    registrarAviso(sqlite, 'ERROR_AL_APAGAR', objetivo.clave ?? null, { id_product: objetivo.idProduct, codigo }, ahora);
+    registrarAviso(sqlite, 'ERROR_AL_APAGAR', claveAviso, { id_product: objetivo.idProduct, codigo }, ahora);
     return 'error';
   }
 }
@@ -75,15 +78,35 @@ async function revisarExistencias(cliente, sqlite, cicloId, ahora) {
   return corregidos;
 }
 
-async function apagarAjenos(cliente, sqlite, nuestros, cicloId, ahora) {
+/** Barrido de todo lo prendido en la página. `revisados`: los nuestros que revisarMapeados ya atendió en esta vuelta; si esa
+ *  lectura falló, los nuestros prendidos se apagan aquí (re-revisión de Codex 3-dic). También reintenta los ajenos que
+ *  quedaron apagados pero con la existencia sin corregir (ya no salen entre los prendidos). */
+async function apagarAjenos(cliente, sqlite, revisados, cicloId, ahora) {
+  const locales = new Map(sqlite.prepare('SELECT clave, id_product, id_stock_available FROM venta_web_ps_productos').all()
+    .map(f => [Number(f.id_product), f]));
   const prendidos = await cliente.lista('products', { 'filter[active]': '[1]', display: '[id,reference]' });
+  const vistos = new Set();
   let apagados = 0;
   for (const p of prendidos) {
     const id = Number(p.id);
-    if (nuestros.has(id)) continue;
-    registrarAviso(sqlite, 'PRODUCTO_AJENO_PRENDIDO', `ps:${id}`, { id_product: id, reference: p.reference ?? null }, ahora);
-    await apagarSinCortar(cliente, sqlite, { idProduct: id }, cicloId, ahora);
+    vistos.add(id);
+    if (revisados.has(id)) continue;
+    const local = locales.get(id);
+    if (local) {
+      registrarAviso(sqlite, 'PRENDIDO_A_MANO', local.clave, { id_product: id }, ahora);
+      await apagarSinCortar(cliente, sqlite, { clave: local.clave, idProduct: id, idStock: local.id_stock_available }, cicloId, ahora);
+    } else {
+      registrarAviso(sqlite, 'PRODUCTO_AJENO_PRENDIDO', `ps:${id}`, { id_product: id, reference: p.reference ?? null }, ahora);
+      await apagarSinCortar(cliente, sqlite, { idProduct: id }, cicloId, ahora);
+    }
     apagados++;
+  }
+  const pendientes = sqlite.prepare(`SELECT clave FROM venta_web_ps_avisos
+    WHERE codigo = 'ERROR_AL_APAGAR' AND clave LIKE 'ps:%' AND atendido = 0`).all();
+  for (const { clave } of pendientes) {
+    const id = Number(clave.slice(3));
+    if (!Number.isSafeInteger(id) || id < 1 || vistos.has(id) || locales.has(id)) continue;
+    await apagarSinCortar(cliente, sqlite, { idProduct: id }, cicloId, ahora);
   }
   return apagados;
 }
@@ -107,9 +130,7 @@ async function correrCiclo({ sqlite, cliente, ahora = new Date(), cicloId = cryp
     };
     const revision = await paso(() => revisarMapeados(cliente, sqlite, cicloId, ahora));
     if (revision) { resumen.revisados = revision.revisados; resumen.apagados = revision.apagados; }
-    const nuestros = revision?.ids
-      ?? new Set(sqlite.prepare('SELECT id_product FROM venta_web_ps_productos').all().map(f => Number(f.id_product)));
-    const ajenos = await paso(() => apagarAjenos(cliente, sqlite, nuestros, cicloId, ahora));
+    const ajenos = await paso(() => apagarAjenos(cliente, sqlite, revision?.ids ?? new Set(), cicloId, ahora));
     resumen.existencias_corregidas = await paso(() => revisarExistencias(cliente, sqlite, cicloId, ahora)) ?? 0;
     resumen.apagados += ajenos ?? 0;
     resumen.altas = await paso(() => darDeAltaPendientes(cliente, sqlite, leerCatalogo(sqlite, ahora).productos, cicloId, ahora));
@@ -125,9 +146,18 @@ async function correrCiclo({ sqlite, cliente, ahora = new Date(), cicloId = cryp
 function conMantenimiento(cliente, mantenimiento) {
   if (!cliente || !mantenimiento) return cliente;
   const revisar = () => { if (mantenimiento.estaActivo()) throw new ErrorPagina('MANTENIMIENTO'); };
-  const envolver = nombre => async (...args) => { revisar(); const r = await cliente[nombre](...args); revisar(); return r; };
+  // También tras una petición FALLIDA: si la restauración empezó mientras tanto, el error es MANTENIMIENTO, no PS_RED.
+  const envolver = nombre => async (...args) => {
+    revisar();
+    let r;
+    try { r = await cliente[nombre](...args); } catch (e) { revisar(); throw e; }
+    revisar();
+    return r;
+  };
+  const cambiar = envolver('cambiar');
   return { lista: envolver('lista'), get: envolver('get'), getXml: envolver('getXml'), post: envolver('post'),
-    cambiar: envolver('cambiar') };
+    // Entre el GET y el PUT internos de cambiar también se revisa: ningún PUT sale ya empezada la restauración.
+    cambiar: (recurso, id, cambios, opciones = {}) => cambiar(recurso, id, cambios, { ...opciones, antesDeEscribir: revisar }) };
 }
 
 function iniciarCiclo({ sqlite, obtenerCliente, mantenimiento, intervaloMs = INTERVALO_MS, primeraMs = PRIMERA_MS,

@@ -130,3 +130,10 @@ test('exige https salvo en la maquina local y no sigue redirecciones', async () 
   await c.get('products');
   assert.equal(opciones.redirect, 'error');
 });
+
+test('un PUT que responde 200 con errores en el cuerpo no cuenta como hecho', async () => {
+  const doc = '<prestashop><product><id><![CDATA[1]]></id><active><![CDATA[1]]></active></product></prestashop>';
+  const c = crearCliente({ url: 'https://x', llave: 'k', fetchImpl: async (_, o) => ({ status: 200,
+    text: async () => (o.method === 'PUT' ? '<prestashop><errors><error><message>no</message></error></errors></prestashop>' : doc) }) });
+  await assert.rejects(c.cambiar('products', 1, { active: '0' }), e => e.codigo === 'PS_RESPUESTA');
+});

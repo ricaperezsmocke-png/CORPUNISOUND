@@ -199,3 +199,78 @@ test('mantenimiento a media vuelta tampoco deja avisos de error por producto', a
   assert.equal(r.error, 'MANTENIMIENTO');
   assert.deepEqual(avisos(sqlite).filter(a => a.codigo === 'ERROR_AL_APAGAR'), []);
 });
+
+// Re-revisión de Codex 3-dic (tarde).
+const conMant = (t, sqlite, cliente, leerCatalogo, estado) => {
+  const ciclo = iniciarCiclo({ sqlite, obtenerCliente: () => cliente, mantenimiento: { estaActivo: () => estado.activo },
+    intervaloMs: 3600000, primeraMs: 3600000, leerCatalogo });
+  t.after(() => ciclo.detener());
+  return ciclo;
+};
+const errorRed = () => Object.assign(new Error('PS_RED'), { codigo: 'PS_RED' });
+
+test('una peticion que falla mientras empieza el mantenimiento tambien corta la vuelta', async t => {
+  const { sqlite, cliente } = await preparar(t);
+  const leerCatalogo = catalogo(sqlite, ['A1']);
+  const estado = { activo: false };
+  const lista = cliente.lista.bind(cliente);
+  // La última petición de la vuelta (búsqueda del alta) falla justo cuando empieza la restauración.
+  cliente.lista = async (recurso, query = {}) => {
+    if (query['filter[reference]']) { estado.activo = true; throw errorRed(); }
+    return lista(recurso, query);
+  };
+  const r = await conMant(t, sqlite, cliente, leerCatalogo, estado).correrAhora();
+  assert.equal(r.error, 'MANTENIMIENTO');
+  assert.equal(sqlite.prepare("SELECT count(*) n FROM venta_web_config WHERE clave = 'ultimo_ciclo'").get().n, 0);
+  assert.deepEqual(avisos(sqlite), []);
+});
+
+test('si el mantenimiento empieza entre la lectura y la escritura, no sale el PUT', async t => {
+  const { sqlite, falso, cliente } = await preparar(t);
+  const leerCatalogo = catalogo(sqlite, ['A1']);
+  await correrCiclo({ sqlite, cliente, leerCatalogo });
+  falso.datos.products[0].active = '1';
+  const estado = { activo: false };
+  const original = cliente.getXml.bind(cliente);
+  cliente.getXml = async (...args) => { const r = await original(...args); estado.activo = true; return r; };
+  const inicio = falso.peticiones.length;
+  const r = await conMant(t, sqlite, cliente, leerCatalogo, estado).correrAhora();
+  assert.equal(r.error, 'MANTENIMIENTO');
+  assert.deepEqual(falso.peticiones.slice(inicio).filter(p => p.metodo !== 'GET'), []);
+});
+
+test('si falla la lectura de los nuestros, el barrido de prendidos igual los apaga', async t => {
+  const { sqlite, falso, cliente } = await preparar(t);
+  const leerCatalogo = catalogo(sqlite, ['A1']);
+  await correrCiclo({ sqlite, cliente, leerCatalogo });
+  const p = falso.datos.products[0];
+  p.active = '1';
+  sqlite.exec('DELETE FROM venta_web_ps_avisos');
+  const lista = cliente.lista.bind(cliente);
+  let fallo = false;
+  cliente.lista = async (recurso, query = {}) => {
+    if (!fallo && recurso === 'products' && query['filter[id]']) { fallo = true; throw errorRed(); }
+    return lista(recurso, query);
+  };
+  await correrCiclo({ sqlite, cliente, leerCatalogo });
+  assert.equal(p.active, '0');
+  assert.ok(avisos(sqlite).some(a => a.codigo === 'PRENDIDO_A_MANO' && a.clave === 'A1'));
+});
+
+test('un ajeno que se apago pero su existencia no se pudo corregir se reintenta en la siguiente vuelta', async t => {
+  const { sqlite, falso, cliente } = await preparar(t);
+  const ajeno = falso.crear('products', { reference: 'demo_1', active: '1' });
+  const stock = falso.datos.stock_availables.find(s => Number(s.id_product) === Number(ajeno.id));
+  Object.assign(stock, { quantity: '5', out_of_stock: '1' });
+  const cambiar = cliente.cambiar.bind(cliente);
+  let fallo = false;
+  cliente.cambiar = async (recurso, ...resto) => {
+    if (!fallo && recurso === 'stock_availables') { fallo = true; throw errorRed(); }
+    return cambiar(recurso, ...resto);
+  };
+  await correrCiclo({ sqlite, cliente, leerCatalogo: catalogo(sqlite, []) });
+  assert.equal(ajeno.active, '0');
+  await correrCiclo({ sqlite, cliente, leerCatalogo: catalogo(sqlite, []) });
+  assert.deepEqual([stock.quantity, stock.out_of_stock], ['0', '0']);
+  assert.equal(sqlite.prepare("SELECT atendido FROM venta_web_ps_avisos WHERE codigo = 'ERROR_AL_APAGAR'").get().atendido, 1);
+});
