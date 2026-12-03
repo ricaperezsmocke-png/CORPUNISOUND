@@ -1,6 +1,6 @@
 const { asegurarCategoria } = require('./categorias');
 const { precioSinIva } = require('./precio');
-const { ErrorPagina, registrarEscritura, registrarAviso, ajusteEntero } = require('./registro');
+const { ErrorPagina, registrarEscritura, registrarAviso, resolverAviso, ajusteEntero } = require('./registro');
 
 // Alta APAGADA de productos autorizados (Entrega 2, Tarea 7). El nombre (descripción de SICAR) se pone solo aquí; después
 // es de la administradora (decisión 3). Antes de crear se busca por referencia: un alta que se cortó por tiempo se adopta
@@ -74,9 +74,14 @@ async function altaDeUno(cliente, sqlite, p, cicloId, ahora, { lang, impuestos }
 async function darDeAltaPendientes(cliente, sqlite, productos, cicloId, ahora = new Date(), { maximo = MAXIMO_DEFAULT } = {}) {
   const resultado = { creados: 0, adoptados: 0, omitidos: 0 };
   const lista = candidatos(productos, sqlite);
-  if (!lista.length) return resultado;
   const impuestos = ajusteEntero(sqlite, 'ps_id_tax_rules_group', null);
   const lang = ajusteEntero(sqlite, 'ps_id_lang', LANG_DEFAULT);
+  if (impuestos && lang) {
+    // Ya corregido: el aviso viejo no debe seguir diciendo «no se da de alta nada».
+    resolverAviso(sqlite, 'FALTA_GRUPO_IMPUESTOS');
+    resolverAviso(sqlite, 'CONFIG_INVALIDA');
+  }
+  if (!lista.length) return resultado;
   if (!impuestos || !lang) {
     registrarAviso(sqlite, impuestos ? 'CONFIG_INVALIDA' : 'FALTA_GRUPO_IMPUESTOS', null, null, ahora);
     return resultado;

@@ -25,7 +25,7 @@ test("centavos a texto con miles y dos decimales", () => {
 
 test("estados conocidos llevan texto; uno desconocido se muestra, no se esconde", () => {
   const e = etiquetasDeEstados(["autorizado", "falta_foto", "estado_nuevo_del_servidor"]);
-  assert.deepEqual(e.map((x) => x.texto), ["Autorizado", "Falta foto: se sabrá en la Entrega 2", "estado_nuevo_del_servidor"]);
+  assert.deepEqual(e.map((x) => x.texto), ["Autorizado", "Falta foto: se ve en la pestaña «En la página»", "estado_nuevo_del_servidor"]);
   assert.deepEqual(etiquetasDeEstados(undefined), []);
   assert.equal(textoExclusion({ motivo: "revocacion" }), "Revocado por Victor");
   assert.equal(textoExclusion(null), null);

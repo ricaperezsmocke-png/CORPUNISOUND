@@ -120,6 +120,20 @@ test('sin grupo de impuestos configurado no da de alta nada y avisa', async t =>
   assert.equal(r.creados, 0);
   assert.equal(falso.datos.products.length, 0);
   assert.deepEqual(avisos(sqlite).map(a => a.codigo), ['FALTA_GRUPO_IMPUESTOS']);
+  // Navegador 3-dic: ya capturado el grupo, el aviso seguía diciendo «no se da de alta nada» con productos ya creados.
+  sqlite.prepare("INSERT INTO venta_web_config VALUES ('ps_id_tax_rules_group', '9')").run();
+  const r2 = await darDeAltaPendientes(cliente, sqlite, [producto(sqlite, 'GA321')], 'c2');
+  assert.equal(r2.creados, 1);
+  assert.deepEqual(sqlite.prepare('SELECT codigo, atendido FROM venta_web_ps_avisos').all()
+    .map(a => [a.codigo, a.atendido]), [['FALTA_GRUPO_IMPUESTOS', 1]]);
+});
+
+test('el aviso de grupo de impuestos se limpia aunque ya no quede nada por dar de alta', async t => {
+  const { sqlite, cliente } = await preparar(t, { impuestos: null });
+  await darDeAltaPendientes(cliente, sqlite, [producto(sqlite, 'GA321')], 'c1');
+  sqlite.prepare("INSERT INTO venta_web_config VALUES ('ps_id_tax_rules_group', '9')").run();
+  await darDeAltaPendientes(cliente, sqlite, [], 'c2');
+  assert.equal(sqlite.prepare("SELECT atendido FROM venta_web_ps_avisos WHERE codigo = 'FALTA_GRUPO_IMPUESTOS'").get().atendido, 1);
 });
 
 test('un error de PrestaShop en un producto no frena a los demas', async t => {

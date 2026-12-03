@@ -54,7 +54,7 @@ export default function Pagina({ puedeAjustar }) {
       const [p, a] = await Promise.all([ventaEnLinea.pagina(), ventaEnLinea.avisosPagina()]);
       if (!peticiones.current.vigente(n)) return;
       setDatos(p);
-      setAvisos(a.filas);
+      setAvisos(a.filas.filter((f) => !f.atendido));
     } catch (e) {
       if (peticiones.current.vigente(n)) setError(e.message);
     }

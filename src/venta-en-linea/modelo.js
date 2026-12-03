@@ -26,7 +26,7 @@ export const ESTADOS = {
   nuevo_por_aprobar: { texto: "Nuevo por aprobar", tono: "ambar" },
   excluido: { texto: "Excluido", tono: "rojo" },
   sin_precio: { texto: "Sin precio web", tono: "ambar" },
-  falta_foto: { texto: "Falta foto: se sabrá en la Entrega 2", tono: "gris" },
+  falta_foto: { texto: "Falta foto: se ve en la pestaña «En la página»", tono: "gris" },
   clave_vacia: { texto: "Sin clave en SICAR", tono: "rojo" },
   clave_duplicada: { texto: "Clave repetida en una tienda", tono: "rojo" },
   clasificacion_en_conflicto: { texto: "Clasificación SICAR en conflicto", tono: "rojo" },

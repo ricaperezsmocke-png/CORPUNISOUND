@@ -32,6 +32,11 @@ function registrarAviso(sqlite, codigo, clave = null, detalle = null, ahora = ne
     VALUES (?, ?, ?, ?, ?, 1)`).run(codigo, clave, json(detalle), fecha, fecha);
 }
 
+/** Marca atendido un aviso cuya causa ya se corrigió (p. ej. el grupo de impuestos ya se capturó). */
+function resolverAviso(sqlite, codigo, clave = null) {
+  sqlite.prepare('UPDATE venta_web_ps_avisos SET atendido = 1 WHERE codigo = ? AND clave IS ? AND atendido = 0').run(codigo, clave);
+}
+
 /** Ajuste entero positivo de venta_web_config (ids de PrestaShop); el defecto si falta; null si está ilegible. */
 function ajusteEntero(sqlite, clave, defecto) {
   const fila = sqlite.prepare('SELECT valor_json FROM venta_web_config WHERE clave = ?').get(clave);
@@ -42,4 +47,4 @@ function ajusteEntero(sqlite, clave, defecto) {
   } catch { return null; }
 }
 
-module.exports = { ErrorPagina, registrarEscritura, registrarAviso, ajusteEntero };
+module.exports = { ErrorPagina, registrarEscritura, registrarAviso, resolverAviso, ajusteEntero };

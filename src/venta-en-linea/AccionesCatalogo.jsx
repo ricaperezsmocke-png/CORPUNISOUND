@@ -139,7 +139,7 @@ export function ModalGrupo({ selector, onCerrar, onHecho }) {
 
 const ACCIONES = {
   autorizar: { titulo: "Autorizar producto", boton: "Autorizar", peligro: false,
-    texto: "El producto queda autorizado para venta en línea. Todavía no se publica: falta precio, foto y la Entrega 2." },
+    texto: "El producto queda autorizado para venta en línea. Con precio web se da de alta apagado en la página; se vende cuando tenga foto y se prenda la venta." },
   levantar: { titulo: "Levantar exclusión y autorizar", boton: "Levantar y autorizar", peligro: false,
     texto: "Este producto estaba excluido. Al confirmar se levanta la exclusión y queda autorizado. Las dos cosas quedan en el historial." },
   excluir: { titulo: "Excluir producto", boton: "Excluir", peligro: true,
