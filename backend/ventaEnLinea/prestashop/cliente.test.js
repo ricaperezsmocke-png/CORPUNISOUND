@@ -63,7 +63,7 @@ test('errores: timeout, 401, 5xx, 4xx y respuesta rota dan solo su codigo', asyn
   }
   const ajeno = crearCliente({ url: falso.url, llave: 'otra-llave' });
   await assert.rejects(ajeno.lista('products'), e => e.codigo === 'PS_HTTP_401');
-  const roto = crearCliente({ url: 'http://x', llave: 'k', fetchImpl: async () => ({ status: 200, text: async () => 'no json' }) });
+  const roto = crearCliente({ url: 'https://x', llave: 'k', fetchImpl: async () => ({ status: 200, text: async () => 'no json' }) });
   await assert.rejects(roto.get('products'), e => e.codigo === 'PS_RESPUESTA');
 });
 
@@ -77,7 +77,7 @@ test('el error nunca contiene la llave, la URL ni el cuerpo', async t => {
       assert.ok(!texto.includes(secreto), `filtra ${secreto}`);
     }
   }
-  const red = crearCliente({ url: 'http://x', llave: 'k', fetchImpl: async () => { throw new Error('connect http://x/api?ws_key=k'); } });
+  const red = crearCliente({ url: 'https://x', llave: 'k', fetchImpl: async () => { throw new Error('connect http://x/api?ws_key=k'); } });
   const e = await red.get('products').catch(x => x);
   assert.equal(e.codigo, 'PS_RED');
   assert.ok(!`${e.message} ${e.stack}`.includes('ws_key'));
@@ -117,4 +117,16 @@ test('lista: solo [] o {recurso: [...]} son validos; un 200 con errores u otra f
   for (const raro of ['{"errors":[{"code":1,"message":"x"}]}', '{}', '{"categories":[]}']) {
     await assert.rejects(con(raro).lista('products'), e => e.codigo === 'PS_RESPUESTA', raro);
   }
+});
+
+// Auditoría 3-dic: la llave viaja en cada petición; sin https iría en claro. http solo para la página falsa local.
+test('exige https salvo en la maquina local y no sigue redirecciones', async () => {
+  for (const url of ['http://unisoundimusa.com', 'http://10.0.0.5']) {
+    assert.throws(() => crearCliente({ url, llave: 'k' }), e => e.codigo === 'PS_CONFIGURACION', url);
+  }
+  for (const url of ['https://unisoundimusa.com', 'http://127.0.0.1:4500', 'http://localhost:4500']) crearCliente({ url, llave: 'k' });
+  let opciones;
+  const c = crearCliente({ url: 'https://x', llave: 'k', fetchImpl: async (_, o) => { opciones = o; return { status: 200, text: async () => '{}' }; } });
+  await c.get('products');
+  assert.equal(opciones.redirect, 'error');
 });

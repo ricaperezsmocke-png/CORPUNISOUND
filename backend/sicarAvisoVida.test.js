@@ -42,10 +42,19 @@ test('un aviso mas viejo no pisa uno mas nuevo', t => {
   assert.equal(leerAvisoVida(sqlite, 6).comparadas_en, '2026-12-01T16:05:00.000Z');
 });
 
-test('un reloj adelantado en la tienda no deja el aviso en el futuro', t => {
+// Auditoría 3-dic: recortar a la hora del servidor dejaba a CEDIS «al día» con un reloj adelantado horas.
+test('un reloj adelantado en la tienda no cuenta como aviso de vida', t => {
   const { sqlite, repo } = prepararDB(t);
   const futuro = new Date(Date.now() + 3 * 3600000).toISOString();
   const recibo = aplicar(repo, sobre('1', { captured_at: futuro, existencias_comparadas_en: futuro }));
+  assert.equal(leerAvisoVida(sqlite, 6), null);
+  assert.equal(recibo.aviso_vida, 'RELOJ_ADELANTADO');
+});
+
+test('un desfase de reloj de segundos se recorta a la hora del servidor', t => {
+  const { sqlite, repo } = prepararDB(t);
+  const poco = new Date(Date.now() + 30000).toISOString();
+  const recibo = aplicar(repo, sobre('1', { captured_at: poco, existencias_comparadas_en: poco }));
   assert.equal(leerAvisoVida(sqlite, 6).comparadas_en, recibo.received_at);
 });
 

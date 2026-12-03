@@ -28,7 +28,7 @@ const sentryHabilitado = process.env.SENTRY_ENABLED !== "false";
 const NOMBRES_SECRETOS = [
   "llave", "clave", "respaldo_llave", "clave_restauracion",
   "token_descarga_respaldos", "jwt_secret", "ml_client_secret",
-  "token", "secret", "password", "contrasena", "contraseña", "authorization",
+  "token", "secret", "password", "contrasena", "contraseña", "authorization", "autoriza",
 ];
 
 function esNombreSecreto(nombre) {
@@ -48,7 +48,7 @@ function esNombreSecreto(nombre) {
  */
 const ENV_SECRETAS = [
   "RESPALDO_LLAVE", "CLAVE_RESTAURACION", "TOKEN_DESCARGA_RESPALDOS",
-  "JWT_SECRET", "ML_CLIENT_SECRET", "GOOGLE_CLIENT_SECRET", "ANTHROPIC_API_KEY",
+  "JWT_SECRET", "ML_CLIENT_SECRET", "GOOGLE_CLIENT_SECRET", "ANTHROPIC_API_KEY", "PRESTASHOP_LLAVE",
 ];
 
 /** Se lee una sola vez, al cargar: si una env var cambiara en caliente, el

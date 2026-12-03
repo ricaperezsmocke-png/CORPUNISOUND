@@ -74,7 +74,24 @@ test('un producto ajeno prendido (no lo creo CORPUNISOUND) se apaga y avisa', as
   const ajeno = falso.crear('products', { reference: 'demo_1', active: '1', name: [{ id: '1', value: 'Hummingbird' }] });
   await correrCiclo({ sqlite, cliente, leerCatalogo: catalogo(sqlite, []) });
   assert.equal(ajeno.active, '0');
-  assert.deepEqual(avisos(sqlite), [{ codigo: 'PRODUCTO_AJENO_PRENDIDO', clave: null }]);
+  assert.deepEqual(avisos(sqlite), [{ codigo: 'PRODUCTO_AJENO_PRENDIDO', clave: `ps:${ajeno.id}` }]);
+});
+
+test('dos ajenos prendidos dejan un aviso cada uno, no uno que se pisa', async t => {
+  const { sqlite, falso, cliente } = await preparar(t);
+  const a = falso.crear('products', { reference: 'demo_1', active: '1' });
+  const b = falso.crear('products', { reference: 'demo_2', active: '1' });
+  await correrCiclo({ sqlite, cliente, leerCatalogo: catalogo(sqlite, []) });
+  assert.deepEqual(avisos(sqlite).map(x => x.clave).sort(), [`ps:${a.id}`, `ps:${b.id}`].sort());
+});
+
+test('el mantenimiento a media escritura no deja escrituras de error en la bitacora', async t => {
+  const { sqlite, cliente } = await preparar(t);
+  const { cambiarProducto, ponerExistencia } = require('./escribir');
+  cliente.cambiar = async () => { throw Object.assign(new Error('MANTENIMIENTO'), { codigo: 'MANTENIMIENTO' }); };
+  await assert.rejects(cambiarProducto(cliente, sqlite, { clave: 'A1', idProduct: 1 }, { active: '0' }, 'c1', new Date(), 'apagar'));
+  await assert.rejects(ponerExistencia(cliente, sqlite, { clave: 'A1', idStock: 1 }, 0, 'c1', new Date()));
+  assert.equal(sqlite.prepare('SELECT count(*) n FROM venta_web_ps_escrituras').get().n, 0);
 });
 
 test('si PrestaShop no responde, el ciclo no revienta y queda el error en el ultimo ciclo', async t => {

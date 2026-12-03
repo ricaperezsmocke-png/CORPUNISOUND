@@ -93,7 +93,7 @@ export default function Pagina({ puedeAjustar }) {
         <ul className="mt-1 space-y-1 text-sm">
           {avisos.map((a) => (
             <li key={a.id} className="rounded-md border border-amber-300 bg-amber-50 p-2">
-              <span className="font-semibold">{a.clave || "Página"}</span>: {textoAviso(a.codigo)}
+              <span className="font-semibold">{a.clave?.startsWith("ps:") ? `Producto ${a.clave.slice(3)} de la página` : a.clave || "Página"}</span>: {textoAviso(a.codigo)}
               <span className="text-xs text-slate-600"> · {formatoFecha(a.ultima_vez)}{a.veces > 1 ? ` · ${a.veces} veces` : ""}</span>
             </li>
           ))}

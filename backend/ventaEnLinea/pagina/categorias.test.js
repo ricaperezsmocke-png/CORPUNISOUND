@@ -96,3 +96,11 @@ test('si PrestaShop falla al crear, queda escritura con error y no se guarda map
   assert.deepEqual(tabla(sqlite, 'venta_web_ps_categorias'), []);
   assert.deepEqual(tabla(sqlite, 'venta_web_ps_escrituras').map(e => [e.recurso, e.accion, e.resultado]), [['categories', 'alta', 'error']]);
 });
+
+test('el mantenimiento a media alta de seccion no deja una escritura de error', async t => {
+  const { sqlite, cliente } = await preparar(t);
+  cliente.post = async () => { throw Object.assign(new Error('MANTENIMIENTO'), { codigo: 'MANTENIMIENTO' }); };
+  await assert.rejects(asegurarCategoria(cliente, sqlite, { departamento: 'ROLAND', categoria: 'TECLADOS' }, 'c1'),
+    e => e.codigo === 'MANTENIMIENTO');
+  assert.deepEqual(tabla(sqlite, 'venta_web_ps_escrituras'), []);
+});

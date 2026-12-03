@@ -19,7 +19,9 @@ class ErrorPrestaShop extends Error {
 const RECURSO = /^[a-z_]+(\/[1-9]\d{0,9})?$/;
 
 function crearCliente({ url, llave, fetchImpl = fetch, timeoutMs = 15000 }) {
-  if (typeof url !== 'string' || !/^https?:\/\/[^\s/?#]+/.test(url) || typeof llave !== 'string' || !llave) {
+  // La llave viaja en cada petición: solo https. http únicamente para la página falsa en esta misma máquina.
+  const segura = typeof url === 'string' && (/^https:\/\/[^\s/?#]+/.test(url) || /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(url));
+  if (!segura || typeof llave !== 'string' || !llave) {
     throw new ErrorPrestaShop('PS_CONFIGURACION');
   }
   const base = `${url.replace(/\/+$/, '')}/api/`;
@@ -33,7 +35,7 @@ function crearCliente({ url, llave, fetchImpl = fetch, timeoutMs = 15000 }) {
     const reloj = setTimeout(() => control.abort(), timeoutMs);
     let respuesta, texto;
     try {
-      respuesta = await fetchImpl(destino, { method: metodo, signal: control.signal, headers: {
+      respuesta = await fetchImpl(destino, { method: metodo, redirect: 'error', signal: control.signal, headers: {
         Authorization: autorizacion, ...(cuerpo ? { 'Content-Type': 'application/xml' } : {}) }, body: cuerpo });
       texto = await respuesta.text();
     } catch (e) {

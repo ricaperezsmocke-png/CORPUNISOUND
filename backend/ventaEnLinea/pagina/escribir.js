@@ -39,6 +39,7 @@ async function cambiarProducto(cliente, sqlite, { clave, idProduct }, cambios, c
       { quitar: SOLO_LECTURA });
     antes = Object.fromEntries(Object.keys(cambios).map(k => [k, datos[k]]));
   } catch (e) {
+    if (e?.codigo === 'MANTENIMIENTO') throw e;
     registrarEscritura(sqlite, { cicloId, clave, recurso: 'products', idExterno: idProduct, accion, antes, despues: cambios,
       resultado: 'error' }, ahora);
     throw e;
@@ -55,6 +56,7 @@ async function ponerExistencia(cliente, sqlite, { clave, idStock }, cantidad, ci
     const datos = await cliente.cambiar('stock_availables', idStock, despues);
     antes = { quantity: datos.quantity, out_of_stock: datos.out_of_stock, depends_on_stock: datos.depends_on_stock };
   } catch (e) {
+    if (e?.codigo === 'MANTENIMIENTO') throw e;
     registrarEscritura(sqlite, { cicloId, clave, recurso: 'stock_availables', idExterno: idStock, accion, antes, despues,
       resultado: 'error' }, ahora);
     throw e;

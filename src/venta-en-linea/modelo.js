@@ -151,6 +151,7 @@ const AVISOS = {
   PRECIO_REGRESADO: "Alguien cambió el precio en el panel; se regresó al precio web",
   PRENDIDO_A_MANO: "Alguien lo prendió en el panel; se apagó",
   PRODUCTO_AJENO_PRENDIDO: "Había un producto prendido que no dio de alta CORPUNISOUND; se apagó",
+  ALTA_RECHAZADA: "La página no aceptó darlo de alta; se reintenta al cambiar su descripción en SICAR o en 24 horas",
   PRODUCTO_ADOPTADO: "Ya existía en la página con esa clave; se tomó en vez de duplicarlo",
   REFERENCIA_REPETIDA: "Hay dos o más productos con esa clave en la página; no se tocó",
   CATEGORIA_AMBIGUA: "Hay dos secciones iguales en la página; no se tocó",

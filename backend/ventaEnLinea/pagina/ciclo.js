@@ -81,7 +81,7 @@ async function apagarAjenos(cliente, sqlite, nuestros, cicloId, ahora) {
   for (const p of prendidos) {
     const id = Number(p.id);
     if (nuestros.has(id)) continue;
-    registrarAviso(sqlite, 'PRODUCTO_AJENO_PRENDIDO', null, { id_product: id, reference: p.reference ?? null }, ahora);
+    registrarAviso(sqlite, 'PRODUCTO_AJENO_PRENDIDO', `ps:${id}`, { id_product: id, reference: p.reference ?? null }, ahora);
     await apagarSinCortar(cliente, sqlite, { idProduct: id }, cicloId, ahora);
     apagados++;
   }

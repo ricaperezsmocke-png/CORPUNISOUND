@@ -31,6 +31,7 @@ async function asegurarUna(cliente, sqlite, { selector, departamento, categoria,
     try {
       id = Number((await cliente.post('categories', 'category', nueva)).id);
     } catch (e) {
+      if (e?.codigo === 'MANTENIMIENTO') throw e;
       registrarEscritura(sqlite, { cicloId, recurso: 'categories', accion: 'alta', despues: { selector }, resultado: 'error' }, ahora);
       throw e;
     }

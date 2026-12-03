@@ -144,3 +144,47 @@ test('un error de PrestaShop en un producto no frena a los demas', async t => {
   assert.equal(r.omitidos, 1);
   assert.ok(sqlite.prepare("SELECT 1 FROM venta_web_ps_escrituras WHERE resultado = 'error'").get());
 });
+
+// Auditoría de seguridad 3-dic: PrestaShop rechaza nombres con <>;=#{} y claves con <>;={}.
+test('el nombre del producto va sin los signos que PrestaShop rechaza', async t => {
+  const { sqlite, falso, cliente } = await preparar(t);
+  await darDeAltaPendientes(cliente, sqlite, [producto(sqlite, 'BQ5A', { descripcion: 'BAQUETA #5A <MADERA>; X=Y {Z}' })], 'c1');
+  assert.equal(falso.datos.products[0].name[0].value, 'BAQUETA 5A MADERA X Y Z');
+  for (const clave of ['A<1', 'A>1', 'A;1', 'A=1', 'A{1', 'A}1']) assert.equal(clavePublicable(clave), false, clave);
+});
+
+test('un alta que la pagina rechaza avisa y no se reintenta cada vuelta, salvo que cambie la descripcion', async t => {
+  const { sqlite, falso, cliente } = await preparar(t);
+  fallarAlCrear(cliente, falso, { status: 400 });
+  const r1 = await darDeAltaPendientes(cliente, sqlite, [producto(sqlite, 'A1')], 'c1');
+  assert.equal(r1.creados, 0);
+  assert.deepEqual(avisos(sqlite), [{ codigo: 'ALTA_RECHAZADA', clave: 'A1' }]);
+  const antes = falso.peticiones.length;
+  const r2 = await darDeAltaPendientes(cliente, sqlite, [producto(sqlite, 'A1')], 'c2');
+  assert.equal(falso.peticiones.length, antes, 'no vuelve a intentar en la siguiente vuelta');
+  assert.equal(r2.omitidos, 1);
+  assert.equal(sqlite.prepare("SELECT count(*) n FROM venta_web_ps_escrituras WHERE resultado = 'error'").get().n, 1);
+  const r3 = await darDeAltaPendientes(cliente, sqlite, [producto(sqlite, 'A1', { descripcion: 'GUITARRA GA321 corregida' })], 'c3');
+  assert.equal(r3.creados, 1);
+  assert.equal(sqlite.prepare("SELECT atendido FROM venta_web_ps_avisos WHERE codigo = 'ALTA_RECHAZADA'").get().atendido, 1);
+});
+
+test('un alta rechazada se reintenta pasadas 24 horas', async t => {
+  const { sqlite, falso, cliente } = await preparar(t);
+  fallarAlCrear(cliente, falso, { status: 400 });
+  const hoy = new Date('2026-12-03T12:00:00.000Z');
+  await darDeAltaPendientes(cliente, sqlite, [producto(sqlite, 'A1')], 'c1', hoy);
+  const r = await darDeAltaPendientes(cliente, sqlite, [producto(sqlite, 'A1')], 'c2', new Date(hoy.getTime() + 24 * 3600000 + 1));
+  assert.equal(r.creados, 1);
+});
+
+test('el mantenimiento a media alta no deja una escritura de error en la bitacora', async t => {
+  const { sqlite, cliente } = await preparar(t);
+  const post = cliente.post.bind(cliente);
+  cliente.post = async (recurso, ...resto) => {
+    if (recurso === 'products') throw Object.assign(new Error('MANTENIMIENTO'), { codigo: 'MANTENIMIENTO' });
+    return post(recurso, ...resto);
+  };
+  await assert.rejects(darDeAltaPendientes(cliente, sqlite, [producto(sqlite, 'A1')], 'c1'), e => e.codigo === 'MANTENIMIENTO');
+  assert.equal(sqlite.prepare("SELECT count(*) n FROM venta_web_ps_escrituras WHERE resultado = 'error'").get().n, 0);
+});

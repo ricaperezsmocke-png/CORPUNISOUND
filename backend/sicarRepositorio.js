@@ -562,6 +562,8 @@ function limpiarTexto(valor) {
 }
 
 const MAX_INTENTOS_POR_TIENDA = 5000;
+// Desfase de reloj de la tienda que se tolera en el aviso de vida (lo demás se rechaza).
+const MARGEN_RELOJ_MS = 2 * 60000;
 const DIAS_RETENCION_INTENTOS = 30;
 
 function crearRepositorioSicar(sqlite, { clientesNativos, alGuardarCompras } = {}) {
@@ -780,6 +782,11 @@ function crearRepositorioSicar(sqlite, { clientesNativos, alGuardarCompras } = {
       }
     }
     marcarPendientes(sqlite, sucursalId, artsSeguimiento);
+    const recibidoEn = new Date().toISOString();
+    // Auditoría 3-dic: un reloj de tienda adelantado más del margen no cuenta como aviso de vida (dejaría a la tienda
+    // «al día» horas). Un desfase chico se recorta a la hora del servidor.
+    const comparadasMs = lote.existencias_comparadas_en === undefined ? null : Date.parse(lote.existencias_comparadas_en);
+    const relojAdelantado = comparadasMs !== null && comparadasMs - Date.parse(recibidoEn) > MARGEN_RELOJ_MS;
     const recibo = {
       schema_version: 1, batch_id: lote.batch_id, sequence: lote.sequence,
       aceptados: { ...(lote.compras !== undefined ? { compras: lote.compras.length } : {}),
@@ -793,13 +800,14 @@ function crearRepositorioSicar(sqlite, { clientesNativos, alGuardarCompras } = {
         ...(lote.traspasos !== undefined ? { traspasos: lote.traspasos.length } : {}),
         ...(lote.traspasos_omitidos !== undefined ? { traspasos_omitidos: lote.traspasos_omitidos.length } : {}) }, rechazados: 0,
       ...(descartados.clientes || descartados.ventas ? { descartados } : {}),
-      next_sequence: (BigInt(lote.sequence) + 1n).toString(), received_at: new Date().toISOString(),
+      next_sequence: (BigInt(lote.sequence) + 1n).toString(), received_at: recibidoEn,
+      ...(relojAdelantado ? { aviso_vida: 'RELOJ_ADELANTADO' } : {}),
     };
     sentencias.envio.run(sucursalId, lote.batch_id, lote.sequence, hash, JSON.stringify(recibo),
       recibo.aceptados.clientes, recibo.aceptados.ventas, recibo.received_at);
     sentencias.avanzar.run(recibo.next_sequence, recibo.received_at, lote.mapping_version, sucursalId);
-    if (lote.existencias_comparadas_en !== undefined) {
-      const comparadas = new Date(Math.min(Date.parse(lote.existencias_comparadas_en), Date.parse(recibo.received_at)));
+    if (comparadasMs !== null && !relojAdelantado) {
+      const comparadas = new Date(Math.min(comparadasMs, Date.parse(recibidoEn)));
       sentencias.avisoVida.run(sucursalId, comparadas.toISOString(), recibo.received_at, JSON.stringify(lote.existencias_omitidas ?? []));
     }
     return recibo;

@@ -1,4 +1,4 @@
-const { asegurarCategoria } = require('./categorias');
+const { asegurarCategoria, nombreDe } = require('./categorias');
 const { precioSinIva } = require('./precio');
 const { ErrorPagina, registrarEscritura, registrarAviso, resolverAviso, ajusteEntero } = require('./registro');
 
@@ -7,8 +7,23 @@ const { ErrorPagina, registrarEscritura, registrarAviso, resolverAviso, ajusteEn
 // en el siguiente ciclo en vez de duplicarse. Existencia 0 y sin venta fuera de existencia desde el primer momento.
 const MAXIMO_DEFAULT = 50;
 const LANG_DEFAULT = 1;
-// Signos que rompen el filtro del webservice (filter[reference]=[a|b]) o que no se pueden buscar exacto.
-const clavePublicable = clave => typeof clave === 'string' && clave.length > 0 && clave.length <= 64 && !/[|[\],%\s]/.test(clave);
+const RECHAZO_MS = 24 * 3600000;
+// Signos que rompen el filtro del webservice (filter[reference]=[a|b]), que no se pueden buscar exacto, o que PrestaShop
+// rechaza en una referencia (<>;={}).
+const clavePublicable = clave => typeof clave === 'string' && clave.length > 0 && clave.length <= 64
+  && !/[|[\],%\s<>;={}]/.test(clave);
+// Lo que, si cambia, puede hacer que la página ya acepte un alta que antes rechazó.
+const firmaAlta = p => JSON.stringify([p.descripcion ?? null, p.departamento ?? null, p.categoria ?? null, p.precio_centavos]);
+
+/** Un alta que la página rechazó (4XX) no se reintenta cada vuelta: solo si cambió su firma o pasaron 24 h. */
+function rechazoVigente(sqlite, p, ahora) {
+  const fila = sqlite.prepare(`SELECT detalle_json, ultima_vez FROM venta_web_ps_avisos
+    WHERE codigo = 'ALTA_RECHAZADA' AND clave = ? AND atendido = 0`).get(p.clave);
+  if (!fila) return false;
+  let firma = null;
+  try { firma = JSON.parse(fila.detalle_json)?.firma ?? null; } catch { /* aviso ilegible: se reintenta */ }
+  return firma === firmaAlta(p) && ahora.getTime() - Date.parse(fila.ultima_vez) < RECHAZO_MS;
+}
 
 function slug(texto) {
   const s = String(texto).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
@@ -46,7 +61,7 @@ async function altaDeUno(cliente, sqlite, p, cicloId, ahora, { lang, impuestos }
     origen = 'adoptado';
   } else {
     const seccion = await asegurarCategoria(cliente, sqlite, p, cicloId, ahora);
-    const nuevo = { reference: p.clave, name: [{ id: String(lang), value: String(p.descripcion || p.clave).slice(0, 128) }],
+    const nuevo = { reference: p.clave, name: [{ id: String(lang), value: nombreDe(p.descripcion || p.clave) }],
       link_rewrite: [{ id: String(lang), value: slug(p.descripcion || p.clave) }], price: precioSinIva(p.precio_centavos),
       id_tax_rules_group: String(impuestos), id_category_default: String(seccion), active: '0', state: '1',
       available_for_order: '1', show_price: '1', visibility: 'both', minimal_quantity: '1',
@@ -54,6 +69,7 @@ async function altaDeUno(cliente, sqlite, p, cicloId, ahora, { lang, impuestos }
     try {
       idProduct = Number((await cliente.post('products', 'product', nuevo)).id);
     } catch (e) {
+      if (e?.codigo === 'MANTENIMIENTO') throw e;
       registrarEscritura(sqlite, { cicloId, clave: p.clave, recurso: 'products', accion: 'alta', resultado: 'error',
         despues: { reference: p.clave, active: '0' } }, ahora);
       throw e;
@@ -66,6 +82,7 @@ async function altaDeUno(cliente, sqlite, p, cicloId, ahora, { lang, impuestos }
   const idStock = await prepararExistencia(cliente, sqlite, p.clave, idProduct, cicloId, ahora);
   sqlite.prepare(`INSERT INTO venta_web_ps_productos (clave, id_product, id_stock_available, creado_en, origen)
     VALUES (?, ?, ?, ?, ?)`).run(p.clave, idProduct, idStock, ahora.toISOString(), origen);
+  resolverAviso(sqlite, 'ALTA_RECHAZADA', p.clave);
   if (origen === 'adoptado') registrarAviso(sqlite, 'PRODUCTO_ADOPTADO', p.clave, { id_product: idProduct }, ahora);
   return origen;
 }
@@ -90,6 +107,7 @@ async function darDeAltaPendientes(cliente, sqlite, productos, cicloId, ahora = 
   for (const p of lista) {
     if (!clavePublicable(p.clave)) { registrarAviso(sqlite, 'CLAVE_NO_PUBLICABLE', p.clave, null, ahora); resultado.omitidos++; continue; }
     if (!p.departamento) { registrarAviso(sqlite, 'SIN_SECCION', p.clave, null, ahora); resultado.omitidos++; continue; }
+    if (rechazoVigente(sqlite, p, ahora)) { resultado.omitidos++; continue; }
     if (intentados >= maximo) break;
     intentados++;
     try {
@@ -100,6 +118,7 @@ async function darDeAltaPendientes(cliente, sqlite, productos, cicloId, ahora = 
     } catch (e) {
       if (e?.codigo === 'MANTENIMIENTO') throw e;
       if (e?.codigo === 'CATEGORIA_AMBIGUA') registrarAviso(sqlite, 'SIN_SECCION', p.clave, { motivo: e.codigo }, ahora);
+      if (e?.codigo === 'PS_HTTP_4XX') registrarAviso(sqlite, 'ALTA_RECHAZADA', p.clave, { firma: firmaAlta(p) }, ahora);
       resultado.omitidos++;
     }
   }
