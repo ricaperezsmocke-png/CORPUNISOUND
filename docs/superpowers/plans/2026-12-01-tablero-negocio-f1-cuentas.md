@@ -73,7 +73,7 @@ la tarea indicada.
 4. Un movimiento, depósito o traspaso cancelado deja de contar en el saldo calculado, y la
    comparación contra el saldo real se recalcula (Tarea 5).
 5. Que Drive falle al subir el comprobante de un movimiento: no queda ningún movimiento sin
-   respaldo y el folio no se repite (Tarea 4).
+   respaldo, el folio no se repite y su hueco queda explicado en la bitácora (Tarea 4).
 
 ## Modelo de datos (dentro de `DB.cuenta_comun`)
 
@@ -213,7 +213,10 @@ vacías del modelo de datos existen en `DB.cuenta_comun`.
   `descripcion` no vacía; archivo obligatorio PDF/JPG/PNG de 10 MB máximo) → reservar folio
   `MCB-0001` → subir a Drive en la carpeta de la cuenta de origen → **revalidar después del await**
   que las cuentas sigan activas → `push` → bitácora. Si Drive falla o no confirma, lanza y no queda
-  registro.
+  movimiento. El folio reservado **no se reutiliza** (igual que `gastos.js`): queda un renglón en
+  `bitacora_cuentas` (`entidad: "movimiento"`, `entidad_id` = id reservado, `tipo: "folio_sin_usar"`)
+  que diga qué folio se perdió, por qué (Drive o cuenta desactivada) y quién lo intentó, para que el
+  hueco en la numeración tenga explicación.
 - `cancelarMovimientoCuenta(DB, id, motivo, usuario) -> movimiento`. Exige motivo; si ya estaba
   cancelado, lanza. No borra nada.
 - `listarMovimientosCuenta(DB, { cuenta_id, fecha_inicio, fecha_fin, estatus })`. Un traspaso sale
@@ -222,7 +225,9 @@ vacías del modelo de datos existen en `DB.cuenta_comun`.
 - [ ] **Paso 1: pruebas que fallan.** Un tipo `"SALIDA_LIBRE"` se rechaza. Si el cuerpo trae
   `direccion: "ENTRADA"` con tipo `RETIRO`, se guarda `SALIDA`. Un traspaso de la cuenta 1 a `"1"`
   se rechaza. Un traspaso hacia una cuenta inactiva se rechaza. Sin archivo, se rechaza. Si el
-  `drive` falso lanza, no se crea el movimiento y el siguiente movimiento válido sale `MCB-0001`.
+  `drive` falso lanza, no se crea el movimiento, la bitácora tiene el renglón `folio_sin_usar` de
+  `MCB-0001`, y el siguiente movimiento válido sale `MCB-0002` (nunca repite folio). Un rechazo por
+  validación síncrona (antes de reservar) sí deja el siguiente en `MCB-0001`.
   Si la cuenta se desactiva mientras Drive sube (el `drive` falso desactiva la cuenta antes de
   resolver), se rechaza. Dos `crearMovimientoCuenta` lanzados en paralelo sacan folios distintos.
   Una cancelación sin motivo lanza, y cancelar dos veces lanza.
