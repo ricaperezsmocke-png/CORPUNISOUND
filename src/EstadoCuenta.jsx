@@ -14,6 +14,8 @@ const inputCls = "w-full neu-campo rounded-lg px-2.5 py-1.5 text-sm focus:outlin
 const FORMAS_PAGO_DEPOSITO = ["EFECTIVO", "TRANSFERENCIA"];
 const MIME_OK = ["application/pdf", "image/jpeg", "image/png"];
 const TAM_MAX = 10 * 1024 * 1024;
+const botonGuardarCls = "px-4 py-1.5 text-sm text-white rounded disabled:opacity-40 disabled:cursor-not-allowed";
+const botonCancelarDepositoCls = "px-4 py-1.5 text-sm bg-red-600 text-white rounded hover:bg-red-700 disabled:opacity-40 disabled:cursor-not-allowed";
 
 /**
  * Sufijo "?sucursal_id=" con la sucursal del PROPIO registro. Si el registro
@@ -69,7 +71,11 @@ export default function EstadoCuenta({ onVolver, permisos, usuario, pantallas })
   const depositoEnCurso = useRef(false);
   const cancelacionEnCurso = useRef(false);
 
-  const [form, setForm] = useState({ monto: "", forma_pago: "EFECTIVO", referencia: "", nota: "" });
+  const [form, setForm] = useState({ monto: "", forma_pago: "EFECTIVO", referencia: "", nota: "", cuenta_id: "" });
+  // Cuentas a las que puede entrar el depósito (solo nombre, banco y terminación: la cajera
+  // nunca ve saldos). Lista vacía o 403 = no se muestra el campo y el depósito va como siempre;
+  // el servidor decide si la cuenta es obligatoria (lo es en cuanto existe una cuenta activa).
+  const [opcionesCuenta, setOpcionesCuenta] = useState([]);
   const [archivo, setArchivo] = useState(null);
   const [comprimiendo, setComprimiendo] = useState(false);
   const [pesoOriginal, setPesoOriginal] = useState(null);
@@ -92,6 +98,16 @@ export default function EstadoCuenta({ onVolver, permisos, usuario, pantallas })
   const MOTIVO_FUERA = viendoGlobal === "todas"
     ? "Elige tu sucursal en el encabezado para registrar un depósito — el depósito sale de la caja de una tienda."
     : "Estás viendo otra sucursal. Los depósitos se registran en la tuya, así que cambia el encabezado a tu tienda para capturar.";
+
+  const cargarOpcionesCuenta = useCallback(async () => {
+    try {
+      const r = await apiFetch("/cuentas-banco/opciones");
+      const datos = r.ok ? await r.json() : [];
+      setOpcionesCuenta(Array.isArray(datos) ? datos : []);
+    } catch {
+      setOpcionesCuenta([]);
+    }
+  }, []);
 
   useEffect(() => {
     if (!veTodas) return;
@@ -142,7 +158,8 @@ export default function EstadoCuenta({ onVolver, permisos, usuario, pantallas })
   const abrirNuevo = () => {
     if (fueraDeSuSucursal) return mostrarAviso("❌ " + MOTIVO_FUERA);
     seleccionArchivo.current++;
-    setForm({ monto: "", forma_pago: "EFECTIVO", referencia: "", nota: "" });
+    setForm({ monto: "", forma_pago: "EFECTIVO", referencia: "", nota: "", cuenta_id: "" });
+    cargarOpcionesCuenta();
     setArchivo(null);
     setPesoOriginal(null);
     setComprimiendo(false);
@@ -198,6 +215,7 @@ export default function EstadoCuenta({ onVolver, permisos, usuario, pantallas })
     setGuardando(true);
     try {
       const body = { monto: form.monto, forma_pago: form.forma_pago, referencia: form.referencia, nota: form.nota };
+      if (opcionesCuenta.length > 0) body.cuenta_id = Number(form.cuenta_id);
       if (archivo) {
         const contenido_base64 = await leerArchivoComoBase64(archivo);
         body.archivo = { nombre_archivo: archivo.name, tipo_mime: archivo.type, contenido_base64 };
@@ -211,6 +229,8 @@ export default function EstadoCuenta({ onVolver, permisos, usuario, pantallas })
       cargarResumen();
     } catch (err) {
       mostrarAviso("❌ " + err.message);
+      // Si el servidor pide cuenta y la pantalla no la ofreció (lista desactualizada), se vuelve a pedir.
+      cargarOpcionesCuenta();
     } finally {
       depositoEnCurso.current = false;
       setGuardando(false);
@@ -305,9 +325,10 @@ export default function EstadoCuenta({ onVolver, permisos, usuario, pantallas })
   };
 
   const exportarDepositos = () => {
-    const encabezados = ["Folio", "Fecha", "Sucursal", "Forma de pago", "Referencia", "Nota", "Monto", "Estatus", "Comprobante", "Motivo de cancelación", "Registró"];
+    const encabezados = ["Folio", "Fecha", "Sucursal", "Cuenta", "Forma de pago", "Referencia", "Nota", "Monto", "Estatus", "Comprobante",
+      "Motivo de cancelación", "Registró"];
     const filas = depositos.map((d) => [
-      d.folio, d.fecha, d.sucursal_nombre, d.forma_pago,
+      d.folio, d.fecha, d.sucursal_nombre, d.cuenta_nombre || "Sin cuenta", d.forma_pago,
       d.referencia || "", d.nota || "", d.monto.toFixed(2), d.estatus,
       d.drive_link || "", d.motivo_cancelacion || "", d.usuario_nombre || "",
     ]);
@@ -315,7 +336,7 @@ export default function EstadoCuenta({ onVolver, permisos, usuario, pantallas })
     // suman, igual que en el resumen: solo los activos cuentan al bote común.
     const totalActivos = depositos.filter((d) => d.estatus === "activo").reduce((s, d) => s + d.monto, 0);
     filas.push([]);
-    filas.push(["TOTAL ACTIVOS", "", "", "", "", "", totalActivos.toFixed(2)]);
+    filas.push(["TOTAL ACTIVOS", "", "", "", "", "", "", totalActivos.toFixed(2)]);
     descargarCSV(`depositos_${fechaInicial}_a_${fechaFinal}.csv`, encabezados, filas);
   };
 
@@ -492,12 +513,13 @@ export default function EstadoCuenta({ onVolver, permisos, usuario, pantallas })
         </div>
       ) : (
         <div className="flex-1 overflow-auto">
-          <table className="w-full min-w-[900px] lg:min-w-0 text-sm">
+          <table className="w-full min-w-[1000px] lg:min-w-0 text-sm">
             <thead className="bg-[#1a7fe8] text-white sticky top-0">
               <tr>
                 <th className="py-2 px-3 text-left font-medium">Folio</th>
                 <th className="py-2 px-3 text-left font-medium">Fecha</th>
                 <th className="py-2 px-3 text-left font-medium">Sucursal</th>
+                <th className="py-2 px-3 text-left font-medium">Cuenta</th>
                 <th className="py-2 px-3 text-left font-medium">Forma de pago</th>
                 <th className="py-2 px-3 text-left font-medium">Referencia</th>
                 <th className="py-2 px-3 text-center font-medium">Comprobante</th>
@@ -507,7 +529,7 @@ export default function EstadoCuenta({ onVolver, permisos, usuario, pantallas })
             </thead>
             <tbody>
               {depositos.length === 0 && (
-                <tr><td colSpan={8} className={`text-center py-16 ${errorDepositos ? "text-red-700" : "text-slate-400"}`}>
+                <tr><td colSpan={9} className={`text-center py-16 ${errorDepositos ? "text-red-700" : "text-slate-400"}`}>
                   {errorDepositos ? `⚠ ${errorDepositos}` : "Sin depósitos en el periodo"}
                 </td></tr>
               )}
@@ -521,6 +543,7 @@ export default function EstadoCuenta({ onVolver, permisos, usuario, pantallas })
                   </td>
                   <td className="py-2 px-3">{d.fecha}</td>
                   <td className="py-2 px-3">{d.sucursal_nombre}</td>
+                  <td className="py-2 px-3">{d.cuenta_nombre || <span className="text-slate-400">Sin cuenta</span>}</td>
                   <td className="py-2 px-3">{d.forma_pago}</td>
                   {/* La nota va como segundo renglón de la misma celda (mismo
                       recurso que el SKU bajo el nombre del producto en
@@ -589,6 +612,18 @@ export default function EstadoCuenta({ onVolver, permisos, usuario, pantallas })
                 </div>
               </div>
 
+              {opcionesCuenta.length > 0 && (
+                <div>
+                  <label className="text-xs text-slate-500 block mb-1">Cuenta a la que entró *</label>
+                  <select required value={form.cuenta_id} onChange={(e) => setForm({ ...form, cuenta_id: e.target.value })} className={inputCls}>
+                    <option value="">Elige la cuenta…</option>
+                    {opcionesCuenta.map((c) => (
+                      <option key={c.id} value={c.id}>{c.nombre} — {c.banco} •• {c.ultimos4}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               <div>
                 <label className="text-xs text-slate-500 block mb-1">Referencia</label>
                 <input value={form.referencia} onChange={(e) => setForm({ ...form, referencia: e.target.value })} className={inputCls} placeholder="No. de transferencia, etc." />
@@ -609,7 +644,10 @@ export default function EstadoCuenta({ onVolver, permisos, usuario, pantallas })
                     {pesoOriginal ? ` — comprimida desde ${(pesoOriginal / 1024 / 1024).toFixed(1)} MB` : ""})
                   </p>
                 )}
-                <p className="text-xs text-slate-400 mt-1">Si no adjuntas ficha, el depósito se registra igual y puedes agregarla después desde la lista, con el botón del clip. No hace falta cancelar nada.</p>
+                <p className="text-xs text-slate-400 mt-1">
+                  Si no adjuntas ficha, el depósito se registra igual y puedes agregarla después desde la lista, con el botón del clip.
+                  No hace falta cancelar nada.
+                </p>
               </div>
 
               {/* El freno: no bloquea, pero obliga a decir que si. Sin esto, la
@@ -629,7 +667,7 @@ export default function EstadoCuenta({ onVolver, permisos, usuario, pantallas })
             <div className="px-4 py-3 border-t border-black/5 flex items-center justify-end gap-2 shrink-0">
               <button type="button" onClick={() => setModal(null)} className="px-3 py-1.5 text-sm text-slate-600 hover:bg-slate-100 rounded">Cancelar</button>
               <button type="submit" form="form-deposito" disabled={guardando || comprimiendo}
-                className={`px-4 py-1.5 text-sm text-white rounded disabled:opacity-40 disabled:cursor-not-allowed ${confirmarSinFicha && !archivo ? "bg-amber-600 hover:bg-amber-700" : "bg-[#1a7fe8] hover:bg-blue-700"}`}>
+                className={`${botonGuardarCls} ${confirmarSinFicha && !archivo ? "bg-amber-600 hover:bg-amber-700" : "bg-[#1a7fe8] hover:bg-blue-700"}`}>
                 {guardando ? "Guardando..." : confirmarSinFicha && !archivo ? "Registrar sin comprobante" : "Guardar depósito"}
               </button>
             </div>
@@ -691,7 +729,9 @@ export default function EstadoCuenta({ onVolver, permisos, usuario, pantallas })
             </form>
             <div className="px-4 py-3 border-t border-black/5 flex justify-end gap-2 shrink-0">
               <button type="button" onClick={() => setModal(null)} className="px-3 py-1.5 text-sm text-slate-600 hover:bg-slate-100 rounded">Volver</button>
-              <button type="submit" form="form-cancelar-deposito" disabled={cancelando} className="px-4 py-1.5 text-sm bg-red-600 text-white rounded hover:bg-red-700 disabled:opacity-40 disabled:cursor-not-allowed">{cancelando ? "Cancelando..." : "Cancelar depósito"}</button>
+              <button type="submit" form="form-cancelar-deposito" disabled={cancelando} className={botonCancelarDepositoCls}>
+                {cancelando ? "Cancelando..." : "Cancelar depósito"}
+              </button>
             </div>
           </div>
         </div>

@@ -39,6 +39,7 @@ const ICONOS = {
   gerencia_ventas: Target,
   reportes: FileBarChart,
   estado_cuenta: Scale,
+  cuentas_banco: Wallet,
   garantias: ShieldAlert,
   supervision: ClipboardCheck,
   roles: ShieldCheck,

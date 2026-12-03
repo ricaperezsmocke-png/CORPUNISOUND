@@ -26,13 +26,14 @@ import FacturasPorLlegar from "./compras/FacturasPorLlegar.jsx";
 import SeguimientoFacturas from "./seguimiento/SeguimientoFacturas.jsx";
 import Resurtido from "./resurtido/Resurtido.jsx";
 import VentaEnLinea from "./venta-en-linea/VentaEnLinea.jsx";
+import CuentasBanco from "./cuentas-banco/CuentasBanco.jsx";
 import { apiFetch } from "./api";
 import { vistaApagada } from "./menuCategorias.js";
 
 const MODULOS = [
   "pos", "inventario", "roles", "crm", "corte", "ml", "traspasos", "garantias", "gastos", "reportes", "estado_cuenta",
   "respaldos", "gerencia_ventas", "radar_demanda", "configuracion", "supervision", "existencias_sicar", "cortes_sicar",
-  "traspasos_sicar", "facturas_por_llegar", "seguimiento_facturas", "resurtido", "venta_en_linea",
+  "traspasos_sicar", "facturas_por_llegar", "seguimiento_facturas", "resurtido", "venta_en_linea", "cuentas_banco",
 ];
 
 async function seleccionarCajaPredeterminada() {
@@ -171,6 +172,7 @@ function App() {
         {vista === "estado_cuenta" && (
           <EstadoCuenta onVolver={() => setVista("dashboard")} permisos={usuario.permisos} usuario={usuario} pantallas={pantallas} />
         )}
+        {vista === "cuentas_banco" && <CuentasBanco permisos={usuario.permisos} />}
         {vista === "roles" && (
           <AdminRoles onVolver={() => setVista("dashboard")} permisos={usuario.permisos} usuario={usuario} />
         )}
