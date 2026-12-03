@@ -22,6 +22,51 @@ const driveCaido = {
 const todas = { verTodas: true, sucursalId: null };
 const HASTA = "2026-12-31";
 
+test("saldo inicial rechaza depósitos del mismo día sin cambiar cuenta ni bitácora", async () => {
+  const DB = prepararDB();
+  const dep = await deposito(DB, 8000, 1, "2026-12-01");
+  dep.cuenta_id = "1";
+  const antes = JSON.stringify(DB.cuenta_comun);
+  assert.throws(() => capturarSaldoInicial(DB, "1", { saldo: 50000, fecha: "2026-12-01" }, usuario), {
+    message: "Ya hay depósitos o movimientos de esta cuenta del 2026-12-01. Captura el saldo al cierre del día anterior.",
+  });
+  assert.equal(JSON.stringify(DB.cuenta_comun), antes);
+  capturarSaldoInicial(DB, 1, { saldo: 50000, fecha: "2026-11-30" }, usuario);
+  assert.equal(saldoCalculado(DB, 1, HASTA), 58000);
+});
+
+test("depósito cancelado y operaciones de otra cuenta no bloquean el saldo inicial", async () => {
+  const DB = prepararDB();
+  const dep = await deposito(DB, 8000, 1, "2026-12-01");
+  cancelarDeposito(DB, dep.id, "Duplicado", usuario, todas);
+  await deposito(DB, 200, 2, "2026-12-01");
+  await movimiento(DB, { cuenta_id: 2, tipo: "RETIRO", monto: 100 }, "2026-12-01");
+  capturarSaldoInicial(DB, 1, { saldo: 50000, fecha: "2026-12-01" }, usuario);
+  assert.equal(saldoCalculado(DB, 1, HASTA), 50000);
+});
+
+test("movimiento propio y traspaso entrante del mismo día bloquean incluso una corrección", async () => {
+  for (const datos of [
+    { cuenta_id: 1, tipo: "RETIRO", monto: 20000 },
+    { cuenta_id: 2, cuenta_destino_id: 1, tipo: "TRASPASO", monto: 20000 },
+  ]) {
+    const DB = prepararDB();
+    capturarSaldoInicial(DB, 1, { saldo: 50000, fecha: "2026-11-30" }, usuario);
+    const mov = await movimiento(DB, datos, "2026-12-01");
+    mov.cuenta_id = String(mov.cuenta_id);
+    if (mov.cuenta_destino_id != null) mov.cuenta_destino_id = String(mov.cuenta_destino_id);
+    const antes = JSON.stringify(DB.cuenta_comun);
+    const captura = { saldo: 30000, fecha: "2026-12-01", motivo: "Corrección" };
+    assert.throws(() => capturarSaldoInicial(DB, 1, captura, usuario), {
+      message: "Ya hay depósitos o movimientos de esta cuenta del 2026-12-01. Captura el saldo al cierre del día anterior.",
+    });
+    assert.equal(JSON.stringify(DB.cuenta_comun), antes);
+    cancelarMovimientoCuenta(DB, mov.id, "Duplicado", usuario);
+    capturarSaldoInicial(DB, 1, captura, usuario);
+    assert.equal(saldoCalculado(DB, 1, HASTA), 30000);
+  }
+});
+
 function prepararDB() {
   const DB = construirDBPrueba();
   DB.cuenta_comun = {

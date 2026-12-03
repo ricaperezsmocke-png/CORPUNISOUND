@@ -19,7 +19,11 @@ export default function ModalSaldoBanco({ cuenta, modo, onCerrar, onGuardado }) 
   const inicial = modo === "inicial";
   const corrigiendo = inicial && cuenta.saldo_inicial != null;
   const hoy = hoyLocal();
-  const [form, setForm] = useState({ saldo: "", fecha: hoy, motivo: "", nota: "" });
+  const [form, setForm] = useState(() => {
+    const diaAnterior = new Date(`${hoy}T12:00:00Z`);
+    diaAnterior.setUTCDate(diaAnterior.getUTCDate() - 1);
+    return { saldo: "", fecha: inicial ? diaAnterior.toISOString().slice(0, 10) : hoy, motivo: "", nota: "" };
+  });
   const [archivo, setArchivo] = useState(null);
   const [pesoOriginal, setPesoOriginal] = useState(null);
   const [comprimiendo, setComprimiendo] = useState(false);
@@ -93,7 +97,7 @@ export default function ModalSaldoBanco({ cuenta, modo, onCerrar, onGuardado }) 
           {error && <div className={errorCajaCls}>{error}</div>}
           <p className="text-xs text-slate-500">
             {inicial
-              ? "Es el saldo de la cuenta al CIERRE del día que elijas. El sistema suma y resta a partir del día siguiente."
+              ? "Es el saldo al cierre del día que elijas. Lo de ese día ya no se suma; el sistema suma y resta a partir del día siguiente."
               : "Escribe lo que dice el banco al cierre del día. El sistema lo compara contra lo que calcula a esa misma fecha."}
           </p>
           {corrigiendo && (

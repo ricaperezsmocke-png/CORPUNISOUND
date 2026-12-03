@@ -103,6 +103,14 @@ function capturarSaldoInicial(DB, id, { saldo, fecha, motivo }, usuario) {
   const cuenta = buscarCuenta(DB, id);
   const importe = exigirSaldo(saldo, "saldo inicial");
   exigirFechaNoFutura(fecha);
+  const depositoDelDia = (DB.cuenta_comun.depositos || []).some((d) =>
+    d.estatus === "activo" && Number(d.cuenta_id) === cuenta.id && d.fecha === fecha);
+  const movimientoDelDia = (DB.cuenta_comun.movimientos_cuenta || []).some((m) =>
+    m.estatus === "activo" && m.fecha === fecha
+    && (Number(m.cuenta_id) === cuenta.id || Number(m.cuenta_destino_id) === cuenta.id));
+  if (depositoDelDia || movimientoDelDia) {
+    throw new Error(`Ya hay depósitos o movimientos de esta cuenta del ${fecha}. Captura el saldo al cierre del día anterior.`);
+  }
   const razon = typeof motivo === "string" ? motivo.trim() : "";
   if (cuenta.saldo_inicial != null && !razon) throw new Error("El motivo es obligatorio para corregir el saldo inicial");
   const anterior = cuenta.saldo_inicial == null
