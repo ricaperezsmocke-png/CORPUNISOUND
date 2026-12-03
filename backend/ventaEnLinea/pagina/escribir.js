@@ -6,12 +6,6 @@ const { registrarEscritura } = require('./registro');
 const SOLO_LECTURA = Object.freeze(['manufacturer_name', 'quantity', 'position_in_category']);
 const LOTE = 50;
 
-function sinSoloLectura(datos) {
-  const salida = { ...datos };
-  for (const campo of SOLO_LECTURA) delete salida[campo];
-  return salida;
-}
-
 /** Productos de la página por id (en lotes); Map id → producto en JSON. */
 async function leerProductos(cliente, ids) {
   const mapa = new Map();
@@ -27,11 +21,11 @@ const tieneFoto = p => Array.isArray(p?.associations?.images) && p.associations.
 
 /** Cambia campos de un producto. `reference` siempre vuelve a ser la clave (M2). Devuelve los valores anteriores. */
 async function cambiarProducto(cliente, sqlite, { clave, idProduct }, cambios, cicloId, ahora, accion) {
-  const { datos } = await cliente.getXml(`products/${idProduct}`);
-  const antes = Object.fromEntries(Object.keys(cambios).map(k => [k, datos[k]]));
-  const nuevo = { ...sinSoloLectura(datos), ...cambios, ...(clave ? { reference: clave } : {}) };
+  let antes = null;
   try {
-    await cliente.put('products', idProduct, 'product', nuevo);
+    const datos = await cliente.cambiar('products', idProduct, { ...cambios, ...(clave ? { reference: clave } : {}) },
+      { quitar: SOLO_LECTURA });
+    antes = Object.fromEntries(Object.keys(cambios).map(k => [k, datos[k]]));
   } catch (e) {
     registrarEscritura(sqlite, { cicloId, clave, recurso: 'products', idExterno: idProduct, accion, antes, despues: cambios,
       resultado: 'error' }, ahora);
@@ -43,11 +37,11 @@ async function cambiarProducto(cliente, sqlite, { clave, idProduct }, cambios, c
 
 /** Pone la existencia publicable; siempre sin venta fuera de existencia (G1). */
 async function ponerExistencia(cliente, sqlite, { clave, idStock }, cantidad, cicloId, ahora, accion = 'existencia') {
-  const { datos } = await cliente.getXml(`stock_availables/${idStock}`);
   const despues = { quantity: String(cantidad), out_of_stock: '0', depends_on_stock: '0' };
-  const antes = { quantity: datos.quantity, out_of_stock: datos.out_of_stock, depends_on_stock: datos.depends_on_stock };
+  let antes = null;
   try {
-    await cliente.put('stock_availables', idStock, 'stock_available', { ...datos, ...despues });
+    const datos = await cliente.cambiar('stock_availables', idStock, despues);
+    antes = { quantity: datos.quantity, out_of_stock: datos.out_of_stock, depends_on_stock: datos.depends_on_stock };
   } catch (e) {
     registrarEscritura(sqlite, { cicloId, clave, recurso: 'stock_availables', idExterno: idStock, accion, antes, despues,
       resultado: 'error' }, ahora);

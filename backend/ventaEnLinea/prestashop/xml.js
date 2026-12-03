@@ -75,4 +75,32 @@ function aXml(recurso, datos) {
   return builder.build({ prestashop: { '@_xmlns:xlink': 'http://www.w3.org/1999/xlink', [recurso]: cuerpo } });
 }
 
-module.exports = { desdeXml, aXml };
+// Leer-modificar-escribir (M5): el documento tal como lo mandó PrestaShop —con sus nombres de nodo, atributos e idiomas—
+// y solo los campos sencillos que cambiamos. Nada se reconstruye adivinando (antes accessories/product salía «accessory»).
+const parserCrudo = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@_', parseTagValue: false,
+  trimValues: true, cdataPropName: '#cdata', ignoreDeclaration: true });
+const builderCrudo = new XMLBuilder({ ignoreAttributes: false, attributeNamePrefix: '@_', suppressEmptyNode: false,
+  cdataPropName: '#cdata', format: false });
+const esSencillo = nodo => nodo === '' || typeof nodo === 'string'
+  || (nodo && typeof nodo === 'object' && !Array.isArray(nodo) && Object.keys(nodo).every(k => k.startsWith('@_') || k === '#cdata'
+    || k === '#text'));
+
+/** Devuelve el XML original con `cambios` (solo texto, solo campos sencillos que ya existen) y sin los campos `quitar`. */
+function cambiarXml(texto, cambios, { quitar = [] } = {}) {
+  let arbol;
+  try { arbol = parserCrudo.parse(texto); } catch { throw new Error('PS_RESPUESTA'); }
+  const raiz = arbol?.prestashop;
+  const recurso = raiz && typeof raiz === 'object' ? Object.keys(raiz).find(k => !k.startsWith('@_')) : null;
+  const nodo = recurso ? raiz[recurso] : null;
+  if (!nodo || typeof nodo !== 'object' || Array.isArray(nodo)) throw new Error('PS_RESPUESTA');
+  for (const campo of quitar) delete nodo[campo];
+  for (const [campo, valor] of Object.entries(cambios)) {
+    if (typeof valor !== 'string' || !Object.hasOwn(nodo, campo) || !esSencillo(nodo[campo])) throw new Error('PS_CAMBIO');
+    const previo = nodo[campo];
+    const atributos = previo && typeof previo === 'object' ? Object.fromEntries(Object.entries(previo).filter(([k]) => k.startsWith('@_'))) : {};
+    nodo[campo] = { ...atributos, '#cdata': valor };
+  }
+  return builderCrudo.build(arbol);
+}
+
+module.exports = { desdeXml, aXml, cambiarXml };

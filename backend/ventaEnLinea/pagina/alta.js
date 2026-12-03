@@ -27,7 +27,7 @@ async function prepararExistencia(cliente, sqlite, clave, idProduct, cicloId, ah
   const stock = stocks.find(s => String(s.id_product_attribute ?? '0') === '0');
   if (!stock) throw new ErrorPagina('SIN_STOCK_AVAILABLE');
   const despues = { quantity: '0', out_of_stock: '0', depends_on_stock: '0' };
-  await cliente.put('stock_availables', stock.id, 'stock_available', { ...stock, ...despues });
+  await cliente.cambiar('stock_availables', stock.id, despues);
   registrarEscritura(sqlite, { cicloId, clave, recurso: 'stock_availables', idExterno: Number(stock.id), accion: 'existencia_inicial',
     antes: { quantity: stock.quantity, out_of_stock: stock.out_of_stock, depends_on_stock: stock.depends_on_stock }, despues }, ahora);
   return Number(stock.id);

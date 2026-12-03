@@ -40,13 +40,15 @@ test('lista vacia da arreglo vacio y los filtros se aplican exactos', async t =>
   assert.deepEqual(filas.map(f => f.reference), ['GA321']);
 });
 
-test('getXml y put devuelven el mismo documento con el cambio y conservan el nombre', async t => {
+test('cambiar devuelve el mismo documento con el cambio y conserva el nombre', async t => {
   const { falso, cliente } = await preparar(t);
   const { id } = await cliente.post('products', 'product', producto());
   falso.datos.products[0].name = [{ id: '1', value: 'Nombre de la administradora' }];
-  const { recurso, datos } = await cliente.getXml(`products/${id}`);
+  const { recurso } = await cliente.getXml(`products/${id}`);
   assert.equal(recurso, 'product');
-  await cliente.put('products', id, 'product', { ...datos, price: '900.000000' });
+  const antes = await cliente.cambiar('products', id, { price: '900.000000' });
+  assert.equal(antes.price, '861.206897');
+  await assert.rejects(cliente.cambiar('products', id, { inventado: '1' }), e => e.codigo === 'PS_CAMBIO');
   assert.equal(falso.datos.products[0].price, '900.000000');
   assert.deepEqual(falso.datos.products[0].name, [{ id: '1', value: 'Nombre de la administradora' }]);
   assert.deepEqual(falso.datos.products[0].associations.categories, [{ id: '2' }]);

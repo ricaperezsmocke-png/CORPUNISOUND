@@ -1,4 +1,4 @@
-const { desdeXml, aXml } = require('./xml');
+const { desdeXml, aXml, cambiarXml } = require('./xml');
 
 // Cliente del webservice de PrestaShop (Entrega 2). La llave viaja SOLO en la cabecera Authorization (nunca como ws_key en
 // la URL, que acabaría en registros). Ningún error lleva la URL, la llave ni el cuerpo: solo un código.
@@ -76,16 +76,24 @@ function crearCliente({ url, llave, fetchImpl = fetch, timeoutMs = 15000 }) {
     /** GET en XML, ya convertido: para leer-modificar-escribir devolviendo el mismo documento. */
     async getXml(recurso) {
       const texto = await pedir('GET', recurso, {});
-      try { return desdeXml(texto); } catch { throw new ErrorPrestaShop('PS_RESPUESTA'); }
+      try { return { ...desdeXml(texto), texto }; } catch { throw new ErrorPrestaShop('PS_RESPUESTA'); }
+    },
+    /** Leer-modificar-escribir sobre el MISMO documento (M5): GET en XML, cambia solo `cambios`, quita `quitar`, PUT.
+     *  Devuelve los datos de antes (convertidos) para la bitácora. */
+    async cambiar(recurso, id, cambios, { quitar = [] } = {}) {
+      if (!Number.isSafeInteger(Number(id)) || Number(id) < 1) throw new ErrorPrestaShop('PS_RECURSO');
+      const { datos, texto } = await this.getXml(`${recurso}/${Number(id)}`);
+      if (String(datos.id) !== String(Number(id))) throw new ErrorPrestaShop('PS_RESPUESTA');
+      let cuerpo;
+      try { cuerpo = cambiarXml(texto, cambios, { quitar }); } catch (e) {
+        throw new ErrorPrestaShop(e?.message === 'PS_CAMBIO' ? 'PS_CAMBIO' : 'PS_RESPUESTA');
+      }
+      await pedir('PUT', `${recurso}/${Number(id)}`, {}, cuerpo);
+      return datos;
     },
     /** POST de un recurso nuevo: `singular` es product, category… Devuelve los datos creados (con id). */
     async post(recurso, singular, datos) {
       const texto = await pedir('POST', recurso, {}, aXml(singular, datos));
-      try { return desdeXml(texto).datos; } catch { throw new ErrorPrestaShop('PS_RESPUESTA'); }
-    },
-    async put(recurso, id, singular, datos) {
-      if (!Number.isSafeInteger(Number(id)) || Number(id) < 1) throw new ErrorPrestaShop('PS_RECURSO');
-      const texto = await pedir('PUT', `${recurso}/${Number(id)}`, {}, aXml(singular, { ...datos, id: String(Number(id)) }));
       try { return desdeXml(texto).datos; } catch { throw new ErrorPrestaShop('PS_RESPUESTA'); }
     },
   };
