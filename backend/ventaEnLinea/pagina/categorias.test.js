@@ -87,8 +87,12 @@ test('sin departamento no hay seccion (SIN_SECCION)', async t => {
 });
 
 test('si PrestaShop falla al crear, queda escritura con error y no se guarda mapeo', async t => {
+  // Revisión de Codex 3-dic, hallazgo 8: antes la falla caía en la búsqueda previa, no en el POST.
   const { sqlite, falso, cliente } = await preparar(t);
-  falso.fallarSiguiente({ status: 500 });
-  await assert.rejects(asegurarCategoria(cliente, sqlite, { departamento: 'JR', categoria: null }, 'c1'));
+  const original = cliente.post.bind(cliente);
+  cliente.post = async (...args) => { falso.fallarSiguiente({ status: 500 }); return original(...args); };
+  await assert.rejects(asegurarCategoria(cliente, sqlite, { departamento: 'JR', categoria: null }, 'c1'), e => e.codigo === 'PS_HTTP_5XX');
+  assert.equal(falso.peticiones.at(-1).metodo, 'POST', 'la falla fue en el POST');
   assert.deepEqual(tabla(sqlite, 'venta_web_ps_categorias'), []);
+  assert.deepEqual(tabla(sqlite, 'venta_web_ps_escrituras').map(e => [e.recurso, e.accion, e.resultado]), [['categories', 'alta', 'error']]);
 });
