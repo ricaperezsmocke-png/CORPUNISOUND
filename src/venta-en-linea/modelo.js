@@ -159,6 +159,7 @@ const AVISOS = {
   FALTA_GRUPO_IMPUESTOS: "Falta decir el grupo de impuestos (IVA 16%) de la página: no se da de alta nada",
   CONFIG_INVALIDA: "Un ajuste de la página está mal",
   PRODUCTO_BORRADO_EN_PAGINA: "Alguien lo borró en la página",
+  VENTA_SIN_EXISTENCIA_PERMITIDA: "Alguien le puso piezas o «vender sin existencia» en el panel; se regresó a 0",
   ERROR_AL_APAGAR: "La página no dejó apagarlo o ponerle existencia 0; se reintenta cada 5 minutos",
 };
 export const textoAviso = (codigo) => AVISOS[codigo] || String(codigo || "").replace(/_/g, " ");

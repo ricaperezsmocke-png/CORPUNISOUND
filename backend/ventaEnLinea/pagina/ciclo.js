@@ -1,8 +1,8 @@
 const crypto = require('node:crypto');
 const { construirCatalogo } = require('../catalogo');
 const { darDeAltaPendientes } = require('./alta');
-const { leerProductos, tieneFoto, apagar } = require('./escribir');
-const { registrarAviso } = require('./registro');
+const { leerProductos, leerExistencias, tieneFoto, apagar, ponerExistencia } = require('./escribir');
+const { registrarAviso, ErrorPagina } = require('./registro');
 
 // Ciclo de la página (Entrega 2). Parte 2a: da de alta lo autorizado (apagado), lee si ya tiene foto y APAGA todo lo que
 // esté prendido —lo nuestro y lo ajeno—, porque en 2a nada se vende todavía (G2 de la revisión). La Parte 2b cambia el
@@ -20,6 +20,7 @@ async function apagarSinCortar(cliente, sqlite, objetivo, cicloId, ahora) {
     await apagar(cliente, sqlite, objetivo, cicloId, ahora);
     return 'apagado';
   } catch (e) {
+    if (e?.codigo === 'MANTENIMIENTO') throw e;
     const codigo = typeof e?.codigo === 'string' ? e.codigo : 'ERROR_INTERNO';
     registrarAviso(sqlite, 'ERROR_AL_APAGAR', objetivo.clave ?? null, { id_product: objetivo.idProduct, codigo }, ahora);
     return 'error';
@@ -48,6 +49,32 @@ async function revisarMapeados(cliente, sqlite, cicloId, ahora) {
   return { revisados: mapeados.length, apagados, ids: new Set(mapeados.map(m => m.id_product)) };
 }
 
+/** G1 en cada ciclo: en 2a toda existencia publicada es 0 y nunca se vende fuera de existencia. Lo que alguien cambie
+ *  en el panel (piezas a mano, «permitir pedidos sin existencia») se regresa y se avisa, aunque el producto esté apagado. */
+async function revisarExistencias(cliente, sqlite, cicloId, ahora) {
+  const mapeados = sqlite.prepare('SELECT clave, id_stock_available FROM venta_web_ps_productos WHERE id_stock_available IS NOT NULL')
+    .all();
+  const stocks = await leerExistencias(cliente, mapeados.map(m => Number(m.id_stock_available)));
+  let corregidos = 0;
+  for (const m of mapeados) {
+    const s = stocks.get(Number(m.id_stock_available));
+    if (!s) continue;
+    const bien = String(s.quantity) === '0' && String(s.out_of_stock) === '0' && String(s.depends_on_stock) === '0';
+    if (bien) continue;
+    registrarAviso(sqlite, 'VENTA_SIN_EXISTENCIA_PERMITIDA', m.clave,
+      { quantity: s.quantity, out_of_stock: s.out_of_stock, depends_on_stock: s.depends_on_stock }, ahora);
+    try {
+      await ponerExistencia(cliente, sqlite, { clave: m.clave, idStock: Number(m.id_stock_available) }, 0, cicloId, ahora,
+        'corregir_existencia');
+      corregidos++;
+    } catch (e) {
+      if (e?.codigo === 'MANTENIMIENTO') throw e;
+      registrarAviso(sqlite, 'ERROR_AL_APAGAR', m.clave, { codigo: typeof e?.codigo === 'string' ? e.codigo : 'ERROR_INTERNO' }, ahora);
+    }
+  }
+  return corregidos;
+}
+
 async function apagarAjenos(cliente, sqlite, nuestros, cicloId, ahora) {
   const prendidos = await cliente.lista('products', { 'filter[active]': '[1]', display: '[id,reference]' });
   let apagados = 0;
@@ -65,11 +92,15 @@ async function apagarAjenos(cliente, sqlite, nuestros, cicloId, ahora) {
 async function correrCiclo({ sqlite, cliente, ahora = new Date(), cicloId = crypto.randomUUID(), leerCatalogo = construirCatalogo }) {
   const resumen = { ciclo_id: cicloId, inicio: ahora.toISOString(), conexion: cliente ? 'ok' : 'sin_llave', altas: null,
     revisados: 0, apagados: 0, error: null, fin: null };
+  let enMantenimiento = false;
   if (cliente) {
     // Primero APAGAR (lo nuestro y lo ajeno), después dar de alta: un error en un paso no impide los demás.
+    // En mantenimiento no se da ningún paso más (ni avisos locales): la base se está restaurando.
     const paso = async (fn) => {
+      if (enMantenimiento) return null;
       try { return await fn(); } catch (e) {
-        resumen.error ??= typeof e?.codigo === 'string' ? e.codigo : 'ERROR_INTERNO';
+        if (e?.codigo === 'MANTENIMIENTO') enMantenimiento = true;
+        resumen.error = enMantenimiento ? 'MANTENIMIENTO' : resumen.error ?? (typeof e?.codigo === 'string' ? e.codigo : 'ERROR_INTERNO');
         if (!e?.codigo) console.error('[venta-en-linea] ciclo de la página:', e?.message);
         return null;
       }
@@ -79,17 +110,29 @@ async function correrCiclo({ sqlite, cliente, ahora = new Date(), cicloId = cryp
     const nuestros = revision?.ids
       ?? new Set(sqlite.prepare('SELECT id_product FROM venta_web_ps_productos').all().map(f => Number(f.id_product)));
     const ajenos = await paso(() => apagarAjenos(cliente, sqlite, nuestros, cicloId, ahora));
+    resumen.existencias_corregidas = await paso(() => revisarExistencias(cliente, sqlite, cicloId, ahora)) ?? 0;
     resumen.apagados += ajenos ?? 0;
     resumen.altas = await paso(() => darDeAltaPendientes(cliente, sqlite, leerCatalogo(sqlite, ahora).productos, cicloId, ahora));
   }
   resumen.fin = new Date().toISOString();
-  guardarUltimo(sqlite, resumen);
+  if (!enMantenimiento) guardarUltimo(sqlite, resumen);
   return resumen;
 }
 
 /** Programa el ciclo cada 5 minutos. Nunca dos a la vez y nunca en mantenimiento (restauración en curso). */
+/** Cliente que se corta si empieza el mantenimiento (restauración) a media vuelta: revisa antes y DESPUÉS de cada petición,
+ *  así ninguna respuesta que llegue tarde se escribe en la base que se está restaurando. */
+function conMantenimiento(cliente, mantenimiento) {
+  if (!cliente || !mantenimiento) return cliente;
+  const revisar = () => { if (mantenimiento.estaActivo()) throw new ErrorPagina('MANTENIMIENTO'); };
+  const envolver = nombre => async (...args) => { revisar(); const r = await cliente[nombre](...args); revisar(); return r; };
+  return { lista: envolver('lista'), get: envolver('get'), getXml: envolver('getXml'), post: envolver('post'),
+    cambiar: envolver('cambiar') };
+}
+
 function iniciarCiclo({ sqlite, obtenerCliente, mantenimiento, intervaloMs = INTERVALO_MS, primeraMs = PRIMERA_MS,
-  correr = () => correrCiclo({ sqlite, cliente: obtenerCliente() }) }) {
+  leerCatalogo = construirCatalogo,
+  correr = () => correrCiclo({ sqlite, cliente: conMantenimiento(obtenerCliente(), mantenimiento), leerCatalogo }) }) {
   let enCurso = false;
   async function correrAhora() {
     if (mantenimiento?.estaActivo()) return 'MANTENIMIENTO';

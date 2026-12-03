@@ -123,3 +123,62 @@ test('si leer el catalogo o dar de alta falla, igual se apaga lo prendido', asyn
   assert.equal(ajeno.active, '0');
   assert.equal(r.error, 'CATALOGO');
 });
+
+// Revisión de Codex 3-dic, hallazgo 4 (G1 en cada ciclo): si alguien permite vender sin existencia o pone piezas a mano,
+// la siguiente vuelta lo regresa a 0 / no permitir y avisa, aunque el producto esté apagado.
+test('cada ciclo regresa a cero piezas y sin venta fuera de existencia, y avisa', async t => {
+  const { sqlite, falso, cliente } = await preparar(t);
+  const leerCatalogo = catalogo(sqlite, ['A1', 'A2', 'A3']);
+  await correrCiclo({ sqlite, cliente, leerCatalogo });
+  const stockDe = ref => {
+    const p = falso.datos.products.find(x => x.reference === ref);
+    return falso.datos.stock_availables.find(s => Number(s.id_product) === Number(p.id));
+  };
+  stockDe('A1').out_of_stock = '1';
+  stockDe('A2').quantity = '5';
+  const inicio = falso.peticiones.length;
+  await correrCiclo({ sqlite, cliente, leerCatalogo });
+  for (const ref of ['A1', 'A2', 'A3']) {
+    const s = stockDe(ref);
+    assert.deepEqual([s.quantity, s.out_of_stock, s.depends_on_stock], ['0', '0', '0'], ref);
+  }
+  assert.deepEqual(avisos(sqlite).filter(a => a.codigo === 'VENTA_SIN_EXISTENCIA_PERMITIDA').map(a => a.clave), ['A1', 'A2']);
+  const puts = falso.peticiones.slice(inicio).filter(x => x.metodo === 'PUT').map(x => x.url.split('?')[0]);
+  assert.equal(puts.length, 2, 'A3 ya estaba bien: no se escribe');
+});
+
+// Revisión de Codex 3-dic, hallazgo 6: si el mantenimiento (restauración) empieza a media vuelta, la vuelta se corta en su
+// siguiente petición y no escribe nada más, ni en la página ni en la base.
+test('mantenimiento a media vuelta corta el ciclo sin mas escrituras', async t => {
+  const { sqlite, falso, cliente } = await preparar(t);
+  const leerCatalogo = catalogo(sqlite, ['A1', 'A2']);
+  let activo = false;
+  const ciclo = iniciarCiclo({ sqlite, obtenerCliente: () => cliente, mantenimiento: { estaActivo: () => activo },
+    intervaloMs: 3600000, primeraMs: 3600000, leerCatalogo });
+  t.after(() => ciclo.detener());
+  const original = cliente.lista.bind(cliente);
+  cliente.lista = async (...args) => { const r = await original(...args); activo = true; return r; };
+  const r = await ciclo.correrAhora();
+  assert.equal(r.error, 'MANTENIMIENTO');
+  assert.equal(falso.peticiones.filter(p => p.metodo !== 'GET').length, 0, 'ninguna escritura a la pagina');
+  assert.equal(sqlite.prepare('SELECT count(*) n FROM venta_web_ps_escrituras').get().n, 0);
+  assert.equal(sqlite.prepare('SELECT count(*) n FROM venta_web_ps_productos').get().n, 0);
+  assert.equal(sqlite.prepare("SELECT count(*) n FROM venta_web_config WHERE clave = 'ultimo_ciclo'").get().n, 0);
+});
+
+test('mantenimiento a media vuelta tampoco deja avisos de error por producto', async t => {
+  const { sqlite, falso, cliente } = await preparar(t);
+  const leerCatalogo = catalogo(sqlite, ['A1', 'A2']);
+  await correrCiclo({ sqlite, cliente, leerCatalogo });
+  for (const p of falso.datos.products) p.active = '1';
+  sqlite.exec('DELETE FROM venta_web_ps_avisos');
+  let activo = false;
+  const ciclo = iniciarCiclo({ sqlite, obtenerCliente: () => cliente, mantenimiento: { estaActivo: () => activo },
+    intervaloMs: 3600000, primeraMs: 3600000, leerCatalogo });
+  t.after(() => ciclo.detener());
+  const original = cliente.cambiar.bind(cliente);
+  cliente.cambiar = async (...args) => { activo = true; return original(...args); };
+  const r = await ciclo.correrAhora();
+  assert.equal(r.error, 'MANTENIMIENTO');
+  assert.deepEqual(avisos(sqlite).filter(a => a.codigo === 'ERROR_AL_APAGAR'), []);
+});

@@ -98,6 +98,7 @@ async function darDeAltaPendientes(cliente, sqlite, productos, cicloId, ahora = 
       else if (origen === 'adoptado') resultado.adoptados++;
       else resultado.omitidos++;
     } catch (e) {
+      if (e?.codigo === 'MANTENIMIENTO') throw e;
       if (e?.codigo === 'CATEGORIA_AMBIGUA') registrarAviso(sqlite, 'SIN_SECCION', p.clave, { motivo: e.codigo }, ahora);
       resultado.omitidos++;
     }

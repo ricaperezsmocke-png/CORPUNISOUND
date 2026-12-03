@@ -17,6 +17,18 @@ async function leerProductos(cliente, ids) {
   return mapa;
 }
 
+/** Existencias de la página por id de stock_available (en lotes); Map id → { quantity, out_of_stock, depends_on_stock }. */
+async function leerExistencias(cliente, ids) {
+  const mapa = new Map();
+  for (let i = 0; i < ids.length; i += LOTE) {
+    const tramo = ids.slice(i, i + LOTE);
+    const filas = await cliente.lista('stock_availables', { 'filter[id]': `[${tramo.join('|')}]`,
+      display: '[id,quantity,out_of_stock,depends_on_stock]' });
+    for (const s of filas) mapa.set(Number(s.id), s);
+  }
+  return mapa;
+}
+
 const tieneFoto = p => Array.isArray(p?.associations?.images) && p.associations.images.some(i => i && i.id);
 
 /** Cambia campos de un producto. `reference` siempre vuelve a ser la clave (M2). Devuelve los valores anteriores. */
@@ -68,4 +80,4 @@ async function apagar(cliente, sqlite, { clave = null, idProduct, idStock = null
   if (errorExistencia) throw errorExistencia;
 }
 
-module.exports = { leerProductos, tieneFoto, cambiarProducto, ponerExistencia, apagar, idStockDe };
+module.exports = { leerProductos, leerExistencias, tieneFoto, cambiarProducto, ponerExistencia, apagar, idStockDe };
