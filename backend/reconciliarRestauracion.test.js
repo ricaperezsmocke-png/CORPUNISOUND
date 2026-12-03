@@ -4,6 +4,37 @@ const { construirDBPrueba } = require("./testHelpers");
 const { reconciliarTrasRestaurar, validarAntesDeRestaurar } = require("./reconciliarRestauracion");
 const { sembrarCajas } = require("./cajas");
 const { esDeLaEraSellada } = require("./corteEpoca");
+const { opcionesDeCuenta, crearCuenta } = require("./cuentasBanco");
+
+const listasCuentas = ["cuentas", "movimientos_cuenta", "saldos_banco", "bitacora_cuentas"];
+const contadoresCuentas = ["ultimo_id_cuenta", "ultimo_id_movimiento_cuenta", "ultimo_id_saldo_banco"];
+
+test("restaurar cuentas ausentes o inválidas permite listar y crear sin reiniciar", () => {
+  for (const valor of [undefined, null, "inválido", {}]) {
+    const DB = fotoVieja();
+    DB.cuenta_comun = {};
+    for (const clave of [...listasCuentas, ...contadoresCuentas]) DB.cuenta_comun[clave] = valor;
+    reconciliarTrasRestaurar(DB);
+    for (const clave of listasCuentas) assert.deepStrictEqual(DB.cuenta_comun[clave], []);
+    for (const clave of contadoresCuentas) assert.strictEqual(DB.cuenta_comun[clave], 0);
+    assert.deepStrictEqual(opcionesDeCuenta(DB), []);
+    const cuenta = crearCuenta(DB, { nombre: "Principal", banco: "BBVA", ultimos4: "1234" }, { nombre: "Contador" });
+    assert.strictEqual(cuenta.id, 1);
+    assert.strictEqual(opcionesDeCuenta(DB)[0].id, cuenta.id);
+  }
+});
+
+test("restaurar conserva idénticas las listas y contadores de cuentas existentes", () => {
+  const DB = fotoVieja();
+  DB.cuenta_comun = {};
+  for (const clave of listasCuentas) DB.cuenta_comun[clave] = [{ id: 7, nombre: "Conservar" }];
+  for (const clave of contadoresCuentas) DB.cuenta_comun[clave] = 7;
+  const referencias = { ...DB.cuenta_comun };
+  const antes = JSON.stringify(DB.cuenta_comun);
+  reconciliarTrasRestaurar(DB);
+  assert.strictEqual(JSON.stringify(DB.cuenta_comun), antes);
+  for (const clave of listasCuentas) assert.strictEqual(DB.cuenta_comun[clave], referencias[clave]);
+});
 
 /**
  * Restaurar reemplaza colecciones enteras con una foto vieja. Estas pruebas
