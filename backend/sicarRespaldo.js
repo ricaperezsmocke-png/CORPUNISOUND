@@ -438,6 +438,9 @@ async function prepararRestauracionSicar(repo, drive, manifiesto) {
             ON CONFLICT(key_id) DO UPDATE SET revocada=excluded.revocada`);
           for (const tabla of [...TABLAS].reverse()) sqlite.exec(`DELETE FROM ${tabla}`);
           for (const tabla of TABLAS) sqlite.exec(`INSERT INTO ${tabla} SELECT * FROM ${PREFIJO}${tabla}`);
+          // Las existencias vuelven a las de la copia: ningún aviso de vida anterior las respalda. CEDIS queda sin aviso
+          // (no fresca) hasta la siguiente comparación completa del agente.
+          sqlite.exec('DELETE FROM sicar_avisos_vida');
           if (traeLeads) {
             sqlite.pragma('defer_foreign_keys = ON');
             for (const tabla of [...TABLAS_LEADS].reverse()) sqlite.exec(`DELETE FROM ${tabla}`);

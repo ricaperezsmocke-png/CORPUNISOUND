@@ -178,7 +178,7 @@ const ESQUEMA = `
   -- Sin llave foranea a sicar_tiendas a proposito: no va en el respaldo SICAR y la restauracion borra sicar_tiendas con las
   -- llaves activas; los omitidos tienen que sobrevivir a una restauracion (la vuelta semanal del agente los vuelve a mandar).
   -- Aviso de vida de existencias (venta en línea E2): cuándo terminó el agente de comparar TODAS las existencias. No va en
-  -- el respaldo a propósito: tras una restauración falta hasta el siguiente aviso, y faltar = CEDIS no fresca (falla cerrando).
+  -- el respaldo a propósito y la restauración lo BORRA (sicarRespaldo.js): falta hasta el siguiente aviso = CEDIS no fresca.
   CREATE TABLE IF NOT EXISTS sicar_avisos_vida (
     sucursal_id INTEGER PRIMARY KEY, comparadas_en TEXT NOT NULL, recibido_en TEXT NOT NULL,
     omitidas_json TEXT NOT NULL DEFAULT '[]'

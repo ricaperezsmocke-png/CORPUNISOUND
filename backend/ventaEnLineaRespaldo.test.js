@@ -268,3 +268,17 @@ test('solo un aviso de la página también activa la copia relacional completa',
   const { foto } = await copia(f);
   assert.equal(Object.keys(foto.sicar.conteos).length, 71);
 });
+
+// Revisión de Codex 3-dic, hallazgo 2: tras restaurar existencias viejas, un aviso de vida reciente no puede dejar a CEDIS
+// «al día». Restaurar borra los avisos: CEDIS queda sin aviso (no fresca) hasta la siguiente comparación real del agente.
+test('restaurar borra los avisos de vida: CEDIS queda sin aviso hasta el siguiente', async t => {
+  const f = preparar(t), g = preparar(t);
+  sembrar(f);
+  const { c } = await copia(f);
+  const ahora = new Date().toISOString();
+  g.sqlite.prepare('INSERT INTO sicar_avisos_vida (sucursal_id, comparadas_en, recibido_en) VALUES (6, ?, ?)').run(ahora, ahora);
+  trasladar(f, g);
+  const r = await respaldos.restaurar(g.DB, g.drive, opciones(c.id));
+  assert.equal(r.sicar_restaurado, true);
+  assert.deepEqual(filas(g, 'sicar_avisos_vida'), []);
+});
