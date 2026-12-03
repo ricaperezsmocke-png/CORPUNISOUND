@@ -14,6 +14,18 @@ function guardarUltimo(sqlite, resumen) {
   sqlite.prepare("INSERT OR REPLACE INTO venta_web_config (clave, valor_json) VALUES ('ultimo_ciclo', ?)").run(JSON.stringify(resumen));
 }
 
+/** Apaga uno sin cortar el ciclo: un error en un producto no deja prendidos a los demás (revisión 3-dic). */
+async function apagarSinCortar(cliente, sqlite, objetivo, cicloId, ahora) {
+  try {
+    await apagar(cliente, sqlite, objetivo, cicloId, ahora);
+    return 'apagado';
+  } catch (e) {
+    const codigo = typeof e?.codigo === 'string' ? e.codigo : 'ERROR_INTERNO';
+    registrarAviso(sqlite, 'ERROR_AL_APAGAR', objetivo.clave ?? null, { id_product: objetivo.idProduct, codigo }, ahora);
+    return 'error';
+  }
+}
+
 async function revisarMapeados(cliente, sqlite, cicloId, ahora) {
   const mapeados = sqlite.prepare('SELECT clave, id_product, id_stock_available FROM venta_web_ps_productos ORDER BY clave').all();
   const pagina = await leerProductos(cliente, mapeados.map(m => m.id_product));
@@ -25,8 +37,9 @@ async function revisarMapeados(cliente, sqlite, cicloId, ahora) {
       id_category_default: p.id_category_default ?? null };
     if (estado.activo) {
       registrarAviso(sqlite, 'PRENDIDO_A_MANO', m.clave, { id_product: m.id_product }, ahora);
-      await apagar(cliente, sqlite, { clave: m.clave, idProduct: m.id_product, idStock: m.id_stock_available }, cicloId, ahora);
-      estado.activo = false;
+      const ok = await apagarSinCortar(cliente, sqlite, { clave: m.clave, idProduct: m.id_product, idStock: m.id_stock_available },
+        cicloId, ahora);
+      estado.activo = ok !== 'apagado';
       apagados++;
     }
     sqlite.prepare('UPDATE venta_web_ps_productos SET ultimo_estado_json = ?, revisado_en = ? WHERE clave = ?')
@@ -42,7 +55,7 @@ async function apagarAjenos(cliente, sqlite, nuestros, cicloId, ahora) {
     const id = Number(p.id);
     if (nuestros.has(id)) continue;
     registrarAviso(sqlite, 'PRODUCTO_AJENO_PRENDIDO', null, { id_product: id, reference: p.reference ?? null }, ahora);
-    await apagar(cliente, sqlite, { idProduct: id }, cicloId, ahora);
+    await apagarSinCortar(cliente, sqlite, { idProduct: id }, cicloId, ahora);
     apagados++;
   }
   return apagados;
@@ -53,16 +66,21 @@ async function correrCiclo({ sqlite, cliente, ahora = new Date(), cicloId = cryp
   const resumen = { ciclo_id: cicloId, inicio: ahora.toISOString(), conexion: cliente ? 'ok' : 'sin_llave', altas: null,
     revisados: 0, apagados: 0, error: null, fin: null };
   if (cliente) {
-    try {
-      const { productos } = leerCatalogo(sqlite, ahora);
-      resumen.altas = await darDeAltaPendientes(cliente, sqlite, productos, cicloId, ahora);
-      const revision = await revisarMapeados(cliente, sqlite, cicloId, ahora);
-      resumen.revisados = revision.revisados;
-      resumen.apagados = revision.apagados + await apagarAjenos(cliente, sqlite, revision.ids, cicloId, ahora);
-    } catch (e) {
-      resumen.error = typeof e?.codigo === 'string' ? e.codigo : 'ERROR_INTERNO';
-      if (!e?.codigo) console.error('[venta-en-linea] ciclo de la página:', e?.message);
-    }
+    // Primero APAGAR (lo nuestro y lo ajeno), después dar de alta: un error en un paso no impide los demás.
+    const paso = async (fn) => {
+      try { return await fn(); } catch (e) {
+        resumen.error ??= typeof e?.codigo === 'string' ? e.codigo : 'ERROR_INTERNO';
+        if (!e?.codigo) console.error('[venta-en-linea] ciclo de la página:', e?.message);
+        return null;
+      }
+    };
+    const revision = await paso(() => revisarMapeados(cliente, sqlite, cicloId, ahora));
+    if (revision) { resumen.revisados = revision.revisados; resumen.apagados = revision.apagados; }
+    const nuestros = revision?.ids
+      ?? new Set(sqlite.prepare('SELECT id_product FROM venta_web_ps_productos').all().map(f => Number(f.id_product)));
+    const ajenos = await paso(() => apagarAjenos(cliente, sqlite, nuestros, cicloId, ahora));
+    resumen.apagados += ajenos ?? 0;
+    resumen.altas = await paso(() => darDeAltaPendientes(cliente, sqlite, leerCatalogo(sqlite, ahora).productos, cicloId, ahora));
   }
   resumen.fin = new Date().toISOString();
   guardarUltimo(sqlite, resumen);

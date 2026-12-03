@@ -99,3 +99,27 @@ test('iniciarCiclo no corre en mantenimiento ni encima de otro ciclo', async t =
   await primera;
   assert.equal(llamadas, 1);
 });
+
+// Revisión de Codex 3-dic, hallazgo 1: un error en un producto no puede dejar prendidos a los demás.
+test('si falla la existencia de un producto, igual se apaga ese y se siguen apagando los demas y los ajenos', async t => {
+  const { sqlite, falso, cliente } = await preparar(t);
+  const leerCatalogo = catalogo(sqlite, ['A1', 'A2']);
+  await correrCiclo({ sqlite, cliente, leerCatalogo });
+  for (const p of falso.datos.products) p.active = '1';
+  const a1 = falso.datos.products.find(p => p.reference === 'A1');
+  falso.datos.stock_availables = falso.datos.stock_availables.filter(s => Number(s.id_product) !== Number(a1.id));
+  const ajeno = falso.crear('products', { reference: 'demo_1', active: '1' });
+  const r = await correrCiclo({ sqlite, cliente, leerCatalogo });
+  assert.ok(falso.datos.products.every(p => p.active === '0'), JSON.stringify(falso.datos.products.map(p => [p.reference, p.active])));
+  assert.equal(ajeno.active, '0');
+  assert.ok(avisos(sqlite).some(a => a.codigo === 'ERROR_AL_APAGAR' && a.clave === 'A1'));
+  assert.equal(r.apagados, 3);
+});
+
+test('si leer el catalogo o dar de alta falla, igual se apaga lo prendido', async t => {
+  const { sqlite, falso, cliente } = await preparar(t);
+  const ajeno = falso.crear('products', { reference: 'demo_1', active: '1' });
+  const r = await correrCiclo({ sqlite, cliente, leerCatalogo: () => { throw Object.assign(new Error('x'), { codigo: 'CATALOGO' }); } });
+  assert.equal(ajeno.active, '0');
+  assert.equal(r.error, 'CATALOGO');
+});

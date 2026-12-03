@@ -63,10 +63,15 @@ async function idStockDe(cliente, idProduct) {
 }
 
 /** Apagar = primero existencia 0, después producto apagado: nunca queda prendido con piezas que no hay. */
+// Si falla la existencia, igual se intenta apagar el producto (apagado no se vende) y después se reporta el error.
 async function apagar(cliente, sqlite, { clave = null, idProduct, idStock = null }, cicloId, ahora) {
-  const stock = idStock ?? await idStockDe(cliente, idProduct);
-  if (stock) await ponerExistencia(cliente, sqlite, { clave, idStock: stock }, 0, cicloId, ahora, 'apagar_existencia');
+  let errorExistencia = null;
+  try {
+    const stock = idStock ?? await idStockDe(cliente, idProduct);
+    if (stock) await ponerExistencia(cliente, sqlite, { clave, idStock: stock }, 0, cicloId, ahora, 'apagar_existencia');
+  } catch (e) { errorExistencia = e; }
   await cambiarProducto(cliente, sqlite, { clave, idProduct }, { active: '0' }, cicloId, ahora, 'apagar');
+  if (errorExistencia) throw errorExistencia;
 }
 
 module.exports = { leerProductos, tieneFoto, cambiarProducto, ponerExistencia, apagar, idStockDe };
