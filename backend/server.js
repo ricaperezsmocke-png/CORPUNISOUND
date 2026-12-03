@@ -81,7 +81,11 @@ const { crearGasto, corregirOrigenGasto, cancelarGasto, listarGastos: listarGast
 const { listarCategorias: listarCategoriasGasto, crearCategoria: crearCategoriaGasto,
         renombrarCategoria: renombrarCategoriaGasto, desactivarCategoria: desactivarCategoriaGasto,
       } = require("./gastosCategorias");
-const { crearDeposito, listarDepositos, cancelarDeposito, adjuntarComprobante } = require("./depositos");
+const { crearDeposito, listarDepositos, cancelarDeposito, adjuntarComprobante, asignarCuentaDeposito } = require("./depositos");
+const {
+  crearCuenta, editarCuenta, capturarSaldoInicial, opcionesDeCuenta, crearMovimientoCuenta, cancelarMovimientoCuenta,
+  listarMovimientosCuenta, capturarSaldoBanco, cancelarSaldoBanco, resumenCuentas, detalleCuenta,
+} = require("./cuentasBanco");
 const { estadoCuenta } = require("./estadoCuenta");
 const { crearTraspaso, recibirTraspaso, listarTraspasos } = require("./traspasos");
 const { crearRecepcion, listarRecepciones, historialCostoProducto } = require("./compras");
@@ -2541,6 +2545,65 @@ app.put("/api/depositos/:id/cancelar", requiereLogin, pantalla("depositos"), req
     res.json(cancelarDeposito(DB, req.params.id, req.body.motivo, req.usuarioToken, alcance));
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
+
+// ---------- Cuentas bancarias (Tablero del Negocio, Fase 1) ----------
+//
+// Las cuentas son de la empresa: todo exige alcance global salvo /opciones, que le sirve a la
+// cajera para elegir a qué cuenta entró su depósito (sin saldos). El usuario de cada operación
+// sale SIEMPRE de req.usuarioToken. Las rutas fijas van ANTES que las de /:id.
+const permisoCuentas = (clave) => requierePermiso(clave, resolverPermisosDeRol);
+const globalCuentas = requiereAlcanceGlobal(resolverPermisosDeRol);
+const conError400 = (accion) => async (req, res) => {
+  try { res.json(await accion(req)); } catch (e) { res.status(400).json({ error: e.message }); }
+};
+
+app.get("/api/cuentas-banco/opciones", requiereLogin, (req, res) => {
+  const permisos = resolverPermisosDeRol(req.usuarioToken.rol_id);
+  if (!permisos.includes("registrar_depositos") && !permisos.includes("administrar_cuentas")) {
+    return res.status(403).json({ error: "No tienes el permiso requerido: registrar_depositos o administrar_cuentas" });
+  }
+  res.json(opcionesDeCuenta(DB));
+});
+
+app.get("/api/cuentas-banco/movimientos", requiereLogin, permisoCuentas("ver_tablero_negocio"), globalCuentas, (req, res) => {
+  const { cuenta_id, fecha_inicio, fecha_fin, estatus } = req.query;
+  res.json(listarMovimientosCuenta(DB, { cuenta_id, fecha_inicio, fecha_fin, estatus }));
+});
+
+app.post("/api/cuentas-banco/movimientos", requiereLogin, permisoCuentas("registrar_movimientos_cuenta"), globalCuentas,
+  conError400((req) => crearMovimientoCuenta(DB, req.body || {}, req.usuarioToken, drive)));
+
+app.put("/api/cuentas-banco/movimientos/:id/cancelar", requiereLogin, permisoCuentas("cancelar_movimientos_cuenta"), globalCuentas,
+  conError400((req) => cancelarMovimientoCuenta(DB, req.params.id, req.body?.motivo, req.usuarioToken)));
+
+app.put("/api/cuentas-banco/saldos-banco/:id/cancelar", requiereLogin, permisoCuentas("capturar_saldo_banco"), globalCuentas,
+  conError400((req) => cancelarSaldoBanco(DB, req.params.id, req.body?.motivo, req.usuarioToken)));
+
+app.get("/api/cuentas-banco", requiereLogin, permisoCuentas("ver_tablero_negocio"), globalCuentas, (req, res) => {
+  res.json(resumenCuentas(DB));
+});
+
+app.post("/api/cuentas-banco", requiereLogin, permisoCuentas("administrar_cuentas"), globalCuentas,
+  conError400((req) => crearCuenta(DB, req.body || {}, req.usuarioToken)));
+
+app.get("/api/cuentas-banco/:id/detalle", requiereLogin, permisoCuentas("ver_tablero_negocio"), globalCuentas, (req, res) => {
+  try {
+    const { fecha_inicio, fecha_fin } = req.query;
+    res.json(detalleCuenta(DB, req.params.id, { fecha_inicio, fecha_fin }));
+  } catch (e) { res.status(404).json({ error: e.message }); }
+});
+
+app.put("/api/cuentas-banco/:id", requiereLogin, permisoCuentas("administrar_cuentas"), globalCuentas,
+  conError400((req) => editarCuenta(DB, req.params.id, req.body || {}, req.usuarioToken)));
+
+app.put("/api/cuentas-banco/:id/saldo-inicial", requiereLogin, permisoCuentas("capturar_saldo_banco"), globalCuentas,
+  conError400((req) => capturarSaldoInicial(DB, req.params.id, req.body || {}, req.usuarioToken)));
+
+app.post("/api/cuentas-banco/:id/saldos-banco", requiereLogin, permisoCuentas("capturar_saldo_banco"), globalCuentas,
+  conError400((req) => capturarSaldoBanco(DB, req.params.id, req.body || {}, req.usuarioToken, drive)));
+
+app.put("/api/depositos/:id/cuenta", requiereLogin, permisoCuentas("administrar_cuentas"), globalCuentas,
+  conError400((req) => asignarCuentaDeposito(DB, req.params.id, req.body?.cuenta_id, req.usuarioToken)));
 
 // ---------- Catálogo de vendedores (quién vende en cada tienda) ----------
 //
