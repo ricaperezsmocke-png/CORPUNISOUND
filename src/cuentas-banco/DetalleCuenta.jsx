@@ -7,7 +7,7 @@ import { descargarCSV } from "../reportes/exportarCSV.js";
 import {
   pesos, terminacion, rangoDelMes, textoDiferencia, SIN_SALDO_INICIAL, respuestaOError, inputCls, etiquetaCls,
   fondoModalCls, panelModalCls, cabeceraModalCls, cuerpoModalCls, pieModalCls, botonSecundarioCls, botonPeligroCls,
-  botonBarraCls, botonAccionCls, errorCajaCls,
+  botonBarraCls, botonAccionCls, errorCajaCls, descripcionLegible,
 } from "./utilCuentas";
 
 const ORIGEN_TEXTO = { deposito: "Depósito", movimiento: "Movimiento" };
@@ -246,7 +246,7 @@ function HistorialCuenta({ cuentaId, recarga, cambios }) {
             <div className="text-xs text-slate-500">
               <time dateTime={r.fecha}>{new Date(r.fecha).toLocaleString("es-MX")}</time> · {r.usuario}
             </div>
-            <p className="mt-1 text-slate-600 whitespace-pre-wrap">{r.descripcion}</p>
+            <p className="mt-1 text-slate-600 whitespace-pre-wrap">{descripcionLegible(r)}</p>
           </li>
         ))}
       </ol>

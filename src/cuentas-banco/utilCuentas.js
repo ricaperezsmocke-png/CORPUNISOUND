@@ -4,7 +4,7 @@
  * Sin JSX a propósito: solo datos, formatos y clases. El servidor valida todo
  * de nuevo (tipos, montos, cuentas activas); esto solo arma la pantalla.
  */
-import { comprimirImagen } from "../comprimirImagen";
+import { comprimirImagen } from "../comprimirImagen.js";
 
 /**
  * Copia de TIPOS_MOVIMIENTO de backend/cuentasBanco.js: no hay ruta que la
@@ -52,6 +52,50 @@ export function textoDiferencia(diferencia) {
 
 /** "•• 1234" para mostrar la cuenta sin el número completo. */
 export const terminacion = (c) => (c?.ultimos4 ? `•• ${c.ultimos4}` : "");
+
+const CAMPOS_HISTORIAL = {
+  nombre: "Nombre", banco: "Banco", ultimos4: "Últimos 4 dígitos", nota: "Nota", activa: "Activa",
+};
+
+function camposLegibles(datos) {
+  return datos !== null && typeof datos === "object" && !Array.isArray(datos)
+    && Object.keys(datos).length > 0
+    && Object.entries(datos).every(([campo, valor]) => Object.hasOwn(CAMPOS_HISTORIAL, campo)
+      && typeof valor === (campo === "activa" ? "boolean" : "string"));
+}
+
+const valorLegible = (valor) => typeof valor === "boolean" ? (valor ? "sí" : "no") : (valor || "(vacío)");
+
+/** Solo presenta la bitácora; ante cualquier formato inesperado conserva el texto completo. */
+export function descripcionLegible(renglon) {
+  const original = renglon?.descripcion;
+  if (renglon?.origen !== "cuenta" || typeof original !== "string") return original;
+  try {
+    if (renglon.tipo === "creacion" && original.startsWith("Cuenta creada: ")) {
+      const datos = JSON.parse(original.slice("Cuenta creada: ".length));
+      if (!camposLegibles(datos) || Object.keys(datos).length !== 4
+        || !["nombre", "banco", "ultimos4", "nota"].every((campo) => Object.hasOwn(datos, campo))) return original;
+      const texto = `Cuenta creada: ${valorLegible(datos.nombre)}, ${valorLegible(datos.banco)} •• ${valorLegible(datos.ultimos4)}`;
+      return texto + (datos.nota ? ` — Nota: ${datos.nota}` : "");
+    }
+    if (renglon.tipo === "edicion") {
+      const partes = original.match(/^(\{.*\}) → (\{.*\})$/s);
+      if (!partes) return original;
+      const antes = JSON.parse(partes[1]);
+      const despues = JSON.parse(partes[2]);
+      if (!camposLegibles(antes) || !camposLegibles(despues)
+        || Object.keys(antes).length !== Object.keys(despues).length
+        || !Object.keys(antes).every((campo) => Object.hasOwn(despues, campo))) return original;
+      const cambios = Object.entries(CAMPOS_HISTORIAL)
+        .filter(([campo]) => antes[campo] !== despues[campo])
+        .map(([campo, etiqueta]) => `${etiqueta}: ${valorLegible(antes[campo])} → ${valorLegible(despues[campo])}`);
+      return cambios.join("; ") || original;
+    }
+  } catch {
+    return original;
+  }
+  return original;
+}
 
 /** Primer y último día del mes "YYYY-MM". */
 export function rangoDelMes(mes) {
