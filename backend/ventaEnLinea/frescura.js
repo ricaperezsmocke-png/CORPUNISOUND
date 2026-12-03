@@ -61,7 +61,9 @@ function frescuraCedis(sqlite, ahora = new Date()) {
   if (!Number.isFinite(t)) return resultado(false, 'SIN_AVISO');
   const umbral = h.umbral_min * MINUTO;
   const edad = ahora.getTime() - t;
-  if (edad >= 0 && edad <= umbral) return resultado(true, 'AL_DIA');
+  // Una hora futura no prueba nada (reloj o dato raro): falla cerrando.
+  if (edad < 0) return resultado(false, 'VENCIDA');
+  if (edad <= umbral) return resultado(true, 'AL_DIA');
   const aqui = enTienda(ahora);
   const cierre = ultimoCierre(h, ahora, aqui);
   const cierreValido = cierre !== null && t >= cierre - umbral;

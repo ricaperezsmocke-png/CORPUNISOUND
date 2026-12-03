@@ -105,3 +105,14 @@ test('xml: ida y vuelta conserva idiomas, asociaciones y texto con signos', () =
   assert.equal(recurso, 'product');
   assert.deepEqual(vuelta, datos);
 });
+
+// Revisión de Codex 3-dic, hallazgo 7: una respuesta 200 con otra forma no es «lista vacía» (dejaría duplicar altas).
+test('lista: solo [] o {recurso: [...]} son validos; un 200 con errores u otra forma es PS_RESPUESTA', async () => {
+  const con = cuerpo => crearCliente({ url: 'http://127.0.0.1:1', llave: 'x'.repeat(32),
+    fetchImpl: async () => ({ status: 200, text: async () => cuerpo }) });
+  assert.deepEqual(await con('[]').lista('products'), []);
+  assert.deepEqual(await con('{"products":[{"id":1}]}').lista('products'), [{ id: 1 }]);
+  for (const raro of ['{"errors":[{"code":1,"message":"x"}]}', '{}', '{"categories":[]}']) {
+    await assert.rejects(con(raro).lista('products'), e => e.codigo === 'PS_RESPUESTA', raro);
+  }
+});

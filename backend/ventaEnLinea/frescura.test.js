@@ -96,3 +96,12 @@ test('el aviso de otra tienda no cuenta para CEDIS', t => {
     existencias_comparadas_en: en } });
   assert.equal(motivo(sqlite, '2026-12-01T11:00:00').motivo, 'SIN_AVISO');
 });
+
+// Revisión de Codex 3-dic, hallazgo 5: un aviso con hora futura no puede declarar fresca a CEDIS (fallaría abriendo).
+test('un aviso con hora en el futuro no esta fresco', t => {
+  const { sqlite } = prepararDB(t);
+  conAviso(sqlite, '2026-12-02T17:50:00');
+  const r = motivo(sqlite, '2026-12-02T08:20:00');
+  assert.equal(r.fresca, false);
+  assert.equal(r.motivo, 'VENCIDA');
+});

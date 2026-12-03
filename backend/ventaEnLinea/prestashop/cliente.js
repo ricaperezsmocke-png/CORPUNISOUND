@@ -47,21 +47,29 @@ function crearCliente({ url, llave, fetchImpl = fetch, timeoutMs = 15000 }) {
     return texto;
   }
 
+  async function leerJson(recurso, query) {
+    const texto = await pedir('GET', recurso, { ...query, output_format: 'JSON' });
+    let datos;
+    try { datos = JSON.parse(texto); } catch { throw new ErrorPrestaShop('PS_RESPUESTA'); }
+    if (!datos || typeof datos !== 'object') throw new ErrorPrestaShop('PS_RESPUESTA');
+    return datos;
+  }
+
   return {
     /** GET en JSON. PrestaShop responde `[]` cuando una lista viene vacía: se devuelve `{}`. */
     async get(recurso, query = {}) {
-      const texto = await pedir('GET', recurso, { ...query, output_format: 'JSON' });
-      let datos;
-      try { datos = JSON.parse(texto); } catch { throw new ErrorPrestaShop('PS_RESPUESTA'); }
-      if (Array.isArray(datos)) return {};
-      if (!datos || typeof datos !== 'object') throw new ErrorPrestaShop('PS_RESPUESTA');
-      return datos;
+      const datos = await leerJson(recurso, query);
+      return Array.isArray(datos) ? {} : datos;
     },
-    /** Lista de un recurso como arreglo (vacío si no hay). */
+    /** Lista de un recurso. Solo `[]` (vacía) o `{recurso: [...]}` valen: cualquier otra forma (p. ej. un 200 con
+     *  `errors`) falla CERRANDO, porque tomarla como «no existe» permitiría dar de alta un duplicado. */
     async lista(recurso, query = {}) {
-      const datos = await this.get(recurso, query);
+      const datos = await leerJson(recurso, query);
+      if (Array.isArray(datos)) {
+        if (datos.length) throw new ErrorPrestaShop('PS_RESPUESTA');
+        return [];
+      }
       const filas = datos[recurso];
-      if (filas === undefined) return [];
       if (!Array.isArray(filas)) throw new ErrorPrestaShop('PS_RESPUESTA');
       return filas;
     },
