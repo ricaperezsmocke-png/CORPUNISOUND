@@ -33,6 +33,7 @@ const MODULOS_QUE_REQUIEREN_PERMISOS = [
   "reportes",
   "gastos",
   "cuenta_comun",
+  "tablero_negocio",
   "respaldos",
   "radar_demanda",
   "venta_en_linea",

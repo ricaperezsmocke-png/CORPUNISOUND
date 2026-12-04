@@ -52,7 +52,7 @@ test("un usuario sin listas declaradas no se filtra", () => {
   // modulos/permisos, se muestra todo en vez de dejar el menú vacío.
   const vistas = categoriasVisibles({});
   assert.equal(vistas.length, 3);
-  assert.equal(vistas.reduce((n, c) => n + c.modulos.length, 0), 23);
+  assert.equal(vistas.reduce((n, c) => n + c.modulos.length, 0), 24);
 });
 
 test("hacen falta el módulo Y el permiso, no uno solo", () => {
@@ -121,6 +121,7 @@ const PARES_CONGELADOS = {
   ] },
   reportes:        { modulo: "reportes",      permiso: "ver_reportes" },
   estado_cuenta:   { modulo: "cuenta_comun",  permiso: "ver_estado_cuenta" },
+  cuentas_banco:   { modulo: "tablero_negocio", permiso: "ver_tablero_negocio" }, // 2026-12-01: cuentas bancarias
   garantias:       { modulo: "inventario",    permiso: "gestionar_garantias" },
   supervision:     { modulo: "supervision",   permiso: ["realizar_visitas_tienda", "administrar_checklist_visitas", "atender_fallas_visita", "ver_supervision"] },
   roles:           { modulo: "admin",         permiso: undefined },
@@ -230,4 +231,18 @@ test("Venta en Línea pide su módulo y su permiso exacto; un permiso vecino no 
   assert.equal(moduloVisible(venta, { modulos: ["venta_en_linea"], permisos: ["capturar_precio_web", "autorizar_venta_en_linea"] }), false);
   assert.equal(moduloVisible(venta, { modulos: [], permisos: ["ver_venta_en_linea"] }), false);
   assert.equal(moduloVisible(venta, { modulos: ["venta_en_linea"], permisos: ["ver_venta_en_linea"] }), true);
+});
+
+test("Cuentas Bancarias vive en ADMINISTRACIÓN y pide tablero_negocio + ver_tablero_negocio", () => {
+  const admin = CATEGORIAS.find((c) => c.id === "administracion");
+  const cuentas = admin.modulos.find((m) => m.id === "cuentas_banco");
+  assert.ok(cuentas, "Cuentas Bancarias debe estar en ADMINISTRACIÓN");
+  assert.equal(cuentas.nombre, "Cuentas Bancarias");
+  // La cajera registra depósitos con cuenta, pero no debe ver el menú de saldos.
+  const cajera = { modulos: ["cuenta_comun", "tablero_negocio"], permisos: ["registrar_depositos", "ver_estado_cuenta"] };
+  assert.equal(moduloVisible(cuentas, cajera), false);
+  const vecinos = ["registrar_movimientos_cuenta", "cancelar_movimientos_cuenta", "capturar_saldo_banco", "administrar_cuentas"];
+  assert.equal(moduloVisible(cuentas, { modulos: ["tablero_negocio"], permisos: vecinos }), false);
+  assert.equal(moduloVisible(cuentas, { modulos: ["cuenta_comun"], permisos: ["ver_tablero_negocio"] }), false);
+  assert.equal(moduloVisible(cuentas, { modulos: ["tablero_negocio"], permisos: ["ver_tablero_negocio"] }), true);
 });
