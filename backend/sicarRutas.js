@@ -6,6 +6,8 @@ const {
 const LIMITE = 1024 * 1024;
 const { listarVinculosSicar, resolverDecisionSicar } = require('./sicarVinculos');
 
+// Lo que este servidor entiende además del contrato v1. Un agente nuevo solo agrega campos opcionales si aquí aparecen.
+const CAPACIDADES_SICAR = Object.freeze(['inventario_costos_v1']);
 const MINUTOS_CONTADOR = 60;
 const UMBRAL_AVISO_POR_MINUTO = 100;
 
@@ -98,7 +100,8 @@ function registrarAgenteSicar(app, { repo, mantenimiento }) {
       llave = autenticada;
       if (mantener()) return;
       if (req.method === 'GET' && req.path === '/v1/estado') {
-        return responder(200, { schema_version: 1, sucursal_id: llave.sucursal_id, ...repo.estado(llave.sucursal_id) });
+        return responder(200, { schema_version: 1, sucursal_id: llave.sucursal_id, ...repo.estado(llave.sucursal_id),
+          capacidades: [...CAPACIDADES_SICAR] });
       }
       if (req.method !== 'POST' || req.path !== '/v1/lotes') return rechazar(400, 'RUTA_NO_SOPORTADA');
       if (!control.ocupar(llave.sucursal_id)) return rechazar(429, 'TIENDA_OCUPADA');
@@ -251,4 +254,4 @@ function registrarRutasSicar(app, opciones) {
   }));
 }
 
-module.exports = { registrarAgenteSicar, registrarRutasSicar, crearContadorRechazosSicar };
+module.exports = { registrarAgenteSicar, registrarRutasSicar, crearContadorRechazosSicar, CAPACIDADES_SICAR };
