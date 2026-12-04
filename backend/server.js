@@ -747,6 +747,12 @@ if (repoSicar && require.main === module) {
   iniciarFotosInventario({ mantenimiento, capturar: crearCapturador({ repo: () => repoSicar.inventario,
     sucursales: () => DB.pos.sucursales, criterio: CRITERIO_SICAR4 }) });
 }
+// Solo Victor y el contador: permiso existente de la Fase 1 y alcance global, ambos del token. Ver tableroInventarioRutas.js.
+if (repoSicar) {
+  require("./tableroInventarioRutas").registrarRutasTableroInventario(app, { repo: () => repoSicar.inventario,
+    obtenerSucursales: () => DB.pos.sucursales, requiereLogin,
+    permiso: requierePermiso("ver_tablero_negocio", resolverPermisosDeRol), global: requiereAlcanceGlobal(resolverPermisosDeRol) });
+} else app.use("/api/tablero-negocio", (req, res) => res.status(503).json({ codigo: "SIN_PERSISTENCIA" }));
 
 // Venta en línea (Entrega 1): catálogo autorizado y precio web. La cuenta de Victor se vincula UNA vez al arrancar,
 // ya con DB cargado; si no se puede, la autorización queda cerrada (503) y el resto del sistema sigue normal.
