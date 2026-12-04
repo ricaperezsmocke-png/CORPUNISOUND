@@ -4,6 +4,7 @@ const { aDiezmilesimas } = require('./cantidades');
 const { observarExistencias } = require('./resurtido/existenciaDiaria');
 const { migrarVentaEnLinea } = require('./ventaEnLinea/migracion');
 const { observarFuentes } = require('./ventaEnLinea/observacion');
+const { migrarInventario, crearRepositorioInventario } = require('./sicarInventarioRepositorio');
 
 class ErrorSicar extends Error {
   constructor(codigo, mensaje, siguienteSecuencia) {
@@ -620,10 +621,13 @@ function crearRepositorioSicar(sqlite, { clientesNativos, alGuardarCompras } = {
       sqlite.prepare('INSERT INTO sicar_esquema(version, aplicada) VALUES (2, ?)').run(new Date().toISOString());
     }
     migrarVentaEnLinea(sqlite);
+    // Inventario a costo (plan 2026-12-04): tablas hermanas, aditivas e idempotentes; no cambian sicar_esquema.
+    migrarInventario(sqlite);
     // Recorrido completo: siembra la foto la primera vez y detecta cambios que no pasaron por un lote (restauración).
     observarFuentes(sqlite);
   })();
   const sentencias = prepararEscrituras(sqlite);
+  const inventario = crearRepositorioInventario(sqlite);
   const leerEstado = sqlite.prepare('SELECT siguiente_secuencia, ultima_recepcion FROM sicar_tiendas WHERE sucursal_id=?');
   const leerEnvio = sqlite.prepare('SELECT hash, respuesta FROM sicar_envios WHERE sucursal_id=? AND batch_id=?');
 
@@ -715,6 +719,8 @@ function crearRepositorioSicar(sqlite, { clientesNativos, alGuardarCompras } = {
       }
     }
     observarExistencias(sqlite, sucursalId, lote.existencias, actualizado_en);
+    // Costo y confirmación de cantidad en la misma transacción: o entra el lote completo o nada.
+    inventario.aplicarExistencias({ sucursalId, lote, recibidoEn: actualizado_en });
     for (const c of lote.cortes || []) {
       const ids = { sucursal_id: sucursalId, cor_id: c.cor_id };
       sentencias.corte.run({ ...ids, caj_id: c.caj_id, fecha_local: c.fecha_local, usu_id: c.usu_id, actualizado_en,
@@ -841,6 +847,7 @@ function crearRepositorioSicar(sqlite, { clientesNativos, alGuardarCompras } = {
     conexionParaVinculos: () => sqlite,
     clientesNativos: () => clientesNativos?.() ?? [],
     conexionParaRespaldo: () => sqlite,
+    inventario,
     estado, reciboAnterior, aplicarLote: datos => {
       const anterior = reciboAnterior(datos.sucursalId, datos.lote.batch_id, datos.hash);
       if (anterior) return anterior;
