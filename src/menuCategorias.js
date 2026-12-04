@@ -60,7 +60,8 @@ export const CATEGORIAS = [
     modulos: [
       { id: "reportes", nombre: "Reportes", modulo: "reportes", permiso: "ver_reportes" },
       { id: "estado_cuenta", nombre: "Estado de Cuenta", modulo: "cuenta_comun", permiso: "ver_estado_cuenta" },
-      // Saldos de las cuentas de la empresa: solo Victor y el contador (spec tablero-negocio §6.6).
+      // Inventario a costo por tienda y saldos de las cuentas: solo Victor y el contador (spec tablero-negocio §6.6).
+      { id: "tablero_negocio", nombre: "Tablero del Negocio", modulo: "tablero_negocio", permiso: "ver_tablero_negocio" },
       { id: "cuentas_banco", nombre: "Cuentas Bancarias", modulo: "tablero_negocio", permiso: "ver_tablero_negocio" },
       // Garantías vive aquí y no en operación: quien la usa a diario no es la
       // cajera sino quien gestiona el reclamo.

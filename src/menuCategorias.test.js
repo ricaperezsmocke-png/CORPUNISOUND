@@ -52,7 +52,7 @@ test("un usuario sin listas declaradas no se filtra", () => {
   // modulos/permisos, se muestra todo en vez de dejar el menú vacío.
   const vistas = categoriasVisibles({});
   assert.equal(vistas.length, 3);
-  assert.equal(vistas.reduce((n, c) => n + c.modulos.length, 0), 24);
+  assert.equal(vistas.reduce((n, c) => n + c.modulos.length, 0), 25);
 });
 
 test("hacen falta el módulo Y el permiso, no uno solo", () => {
@@ -122,6 +122,7 @@ const PARES_CONGELADOS = {
   reportes:        { modulo: "reportes",      permiso: "ver_reportes" },
   estado_cuenta:   { modulo: "cuenta_comun",  permiso: "ver_estado_cuenta" },
   cuentas_banco:   { modulo: "tablero_negocio", permiso: "ver_tablero_negocio" }, // 2026-12-01: cuentas bancarias
+  tablero_negocio: { modulo: "tablero_negocio", permiso: "ver_tablero_negocio" }, // 2026-12-04: inventario a costo
   garantias:       { modulo: "inventario",    permiso: "gestionar_garantias" },
   supervision:     { modulo: "supervision",   permiso: ["realizar_visitas_tienda", "administrar_checklist_visitas", "atender_fallas_visita", "ver_supervision"] },
   roles:           { modulo: "admin",         permiso: undefined },
@@ -245,4 +246,18 @@ test("Cuentas Bancarias vive en ADMINISTRACIÓN y pide tablero_negocio + ver_tab
   assert.equal(moduloVisible(cuentas, { modulos: ["tablero_negocio"], permisos: vecinos }), false);
   assert.equal(moduloVisible(cuentas, { modulos: ["cuenta_comun"], permisos: ["ver_tablero_negocio"] }), false);
   assert.equal(moduloVisible(cuentas, { modulos: ["tablero_negocio"], permisos: ["ver_tablero_negocio"] }), true);
+});
+
+test("Tablero del Negocio: en ADMINISTRACIÓN, solo con el permiso de la Fase 1, sin quitar Cuentas Bancarias", () => {
+  const admin = CATEGORIAS.find((c) => c.id === "administracion");
+  const tablero = admin.modulos.find((m) => m.id === "tablero_negocio");
+  assert.ok(tablero, "Tablero del Negocio debe estar en ADMINISTRACIÓN");
+  assert.equal(tablero.nombre, "Tablero del Negocio");
+  const contador = { modulos: ["tablero_negocio"], permisos: ["ver_tablero_negocio"] };
+  const ids = categoriasVisibles(contador).flatMap((c) => c.modulos.map((m) => m.id));
+  assert.deepEqual(ids, ["tablero_negocio", "cuentas_banco"]);
+  const cajera = { modulos: ["pos", "corte", "tablero_negocio"], permisos: ["realizar_corte_caja", "ver_reportes"] };
+  const deCajera = categoriasVisibles(cajera).flatMap((c) => c.modulos.map((m) => m.id));
+  assert.equal(deCajera.includes("tablero_negocio"), false);
+  assert.equal(deCajera.includes("cuentas_banco"), false);
 });
