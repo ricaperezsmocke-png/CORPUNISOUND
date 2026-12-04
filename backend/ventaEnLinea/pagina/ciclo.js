@@ -115,8 +115,12 @@ async function apagarAjenos(cliente, sqlite, revisados, cicloId, ahora) {
     apagados++;
   }
   // Lote acotado por vuelta (URL corta); los más viejos primero: un reintento fallido vuelve a la cola por su ultima_vez.
+  // Lo que no se reintenta (clave no canónica, producto nuestro) se filtra ANTES del LIMIT: si no, taparía la cola.
   const pendientes = sqlite.prepare(`SELECT clave FROM venta_web_ps_avisos
-    WHERE codigo = 'ERROR_AL_APAGAR' AND clave LIKE 'ps:%' AND atendido = 0 ORDER BY ultima_vez, id LIMIT ?`).all(PENDIENTES_POR_VUELTA);
+    WHERE codigo = 'ERROR_AL_APAGAR' AND atendido = 0 AND clave GLOB 'ps:[1-9]*' AND substr(clave, 4) NOT GLOB '*[^0-9]*'
+      AND length(clave) <= 13
+      AND CAST(substr(clave, 4) AS INTEGER) NOT IN (SELECT id_product FROM venta_web_ps_productos)
+    ORDER BY ultima_vez, id LIMIT ?`).all(PENDIENTES_POR_VUELTA);
   // Solo claves canónicas (ps:<id> sin ceros a la izquierda): otra forma nunca se cerraría y se reescribiría cada vuelta.
   const ids = pendientes.filter(f => /^ps:[1-9]\d{0,9}$/.test(f.clave)).map(f => Number(f.clave.slice(3)))
     .filter(id => !vistos.has(id) && !locales.has(id));

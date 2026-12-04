@@ -324,3 +324,13 @@ test('si la lista de pendientes viene incompleta, el que falta no se da por borr
   await correrCiclo({ sqlite, cliente, leerCatalogo: catalogo(sqlite, []) });
   assert.deepEqual([stockB.quantity, stockB.out_of_stock], ['0', '0'], 'el que faltaba igual se corrigio');
 });
+
+test('avisos que no se reintentan (clave rara o producto nuestro) no tapan la cola de pendientes', async t => {
+  const { sqlite, cliente } = await preparar(t);
+  const { registrarAviso } = require('./registro');
+  const viejo = new Date('2026-01-01T00:00:00.000Z');
+  for (let i = 1; i <= 60; i++) registrarAviso(sqlite, 'ERROR_AL_APAGAR', `ps:0${i}`, null, viejo);
+  registrarAviso(sqlite, 'ERROR_AL_APAGAR', 'ps:9999', null);
+  await correrCiclo({ sqlite, cliente, leerCatalogo: catalogo(sqlite, []) });
+  assert.equal(sqlite.prepare("SELECT atendido FROM venta_web_ps_avisos WHERE clave = 'ps:9999'").get().atendido, 1);
+});
