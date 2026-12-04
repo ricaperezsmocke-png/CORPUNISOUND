@@ -274,3 +274,24 @@ test('un ajeno que se apago pero su existencia no se pudo corregir se reintenta 
   assert.deepEqual([stock.quantity, stock.out_of_stock], ['0', '0']);
   assert.equal(sqlite.prepare("SELECT atendido FROM venta_web_ps_avisos WHERE codigo = 'ERROR_AL_APAGAR'").get().atendido, 1);
 });
+
+test('un ajeno pendiente que ya se borro de la pagina cierra su aviso y no se reintenta mas', async t => {
+  const { sqlite, falso, cliente } = await preparar(t);
+  const { registrarAviso } = require('./registro');
+  registrarAviso(sqlite, 'ERROR_AL_APAGAR', 'ps:77', { id_product: 77, codigo: 'PS_RED' });
+  await correrCiclo({ sqlite, cliente, leerCatalogo: catalogo(sqlite, []) });
+  assert.equal(sqlite.prepare("SELECT atendido FROM venta_web_ps_avisos WHERE clave = 'ps:77'").get().atendido, 1);
+  const inicio = falso.peticiones.length;
+  await correrCiclo({ sqlite, cliente, leerCatalogo: catalogo(sqlite, []) });
+  assert.ok(!falso.peticiones.slice(inicio).some(p => /77/.test(p.url)), 'ya no se consulta');
+});
+
+test('una clave de aviso no canonica (ps:01) no se toma como producto', async t => {
+  const { sqlite, falso, cliente } = await preparar(t);
+  const p = falso.crear('products', { reference: 'demo_1', active: '0' });
+  const { registrarAviso } = require('./registro');
+  registrarAviso(sqlite, 'ERROR_AL_APAGAR', `ps:0${p.id}`, null);
+  const inicio = falso.peticiones.length;
+  await correrCiclo({ sqlite, cliente, leerCatalogo: catalogo(sqlite, []) });
+  assert.deepEqual(falso.peticiones.slice(inicio).filter(x => x.metodo === 'PUT'), []);
+});

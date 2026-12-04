@@ -116,4 +116,13 @@ function cambiarXml(texto, cambios, { quitar = [], recurso: esperado } = {}) {
   return builderCrudo.build(arbol);
 }
 
-module.exports = { desdeXml, aXml, cambiarXml };
+/** Respuesta de una escritura: XML completo y válido con UN solo recurso, el esperado. Si no, PS_RESPUESTA. */
+function confirmacionXml(texto, esperado) {
+  if (typeof texto !== 'string' || XMLValidator.validate(texto) !== true) throw new Error('PS_RESPUESTA');
+  const raiz = parserCrudo.parse(texto)?.prestashop;
+  const recursos = raiz && typeof raiz === 'object' && !Array.isArray(raiz) ? Object.keys(raiz).filter(k => !k.startsWith('@_')) : [];
+  if (recursos.length !== 1 || recursos[0] !== esperado) throw new Error('PS_RESPUESTA');
+  return desdeXml(texto).datos;
+}
+
+module.exports = { desdeXml, aXml, cambiarXml, confirmacionXml };

@@ -103,10 +103,17 @@ async function apagarAjenos(cliente, sqlite, revisados, cicloId, ahora) {
   }
   const pendientes = sqlite.prepare(`SELECT clave FROM venta_web_ps_avisos
     WHERE codigo = 'ERROR_AL_APAGAR' AND clave LIKE 'ps:%' AND atendido = 0`).all();
-  for (const { clave } of pendientes) {
-    const id = Number(clave.slice(3));
-    if (!Number.isSafeInteger(id) || id < 1 || vistos.has(id) || locales.has(id)) continue;
-    await apagarSinCortar(cliente, sqlite, { idProduct: id }, cicloId, ahora);
+  // Solo claves canónicas (ps:<id> sin ceros a la izquierda): otra forma nunca se cerraría y se reescribiría cada vuelta.
+  const ids = pendientes.filter(f => /^ps:[1-9]\d{0,9}$/.test(f.clave)).map(f => Number(f.clave.slice(3)))
+    .filter(id => !vistos.has(id) && !locales.has(id));
+  if (ids.length) {
+    const existen = new Set((await cliente.lista('products', { 'filter[id]': `[${ids.join('|')}]`, display: '[id]' }))
+      .map(p => Number(p.id)));
+    for (const id of ids) {
+      // Borrado de la página: ya no hay nada que apagar ni corregir; el aviso se cierra en vez de reintentarse siempre.
+      if (!existen.has(id)) { resolverAviso(sqlite, 'ERROR_AL_APAGAR', `ps:${id}`); continue; }
+      await apagarSinCortar(cliente, sqlite, { idProduct: id }, cicloId, ahora);
+    }
   }
   return apagados;
 }

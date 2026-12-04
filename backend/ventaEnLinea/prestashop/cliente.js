@@ -1,4 +1,4 @@
-const { desdeXml, aXml, cambiarXml } = require('./xml');
+const { desdeXml, aXml, cambiarXml, confirmacionXml } = require('./xml');
 
 // Cliente del webservice de PrestaShop (Entrega 2). La llave viaja SOLO en la cabecera Authorization (nunca como ws_key en
 // la URL, que acabaría en registros). Ningún error lleva la URL, la llave ni el cuerpo: solo un código.
@@ -98,8 +98,8 @@ function crearCliente({ url, llave, fetchImpl = fetch, timeoutMs = 15000 }) {
       const respuesta = await pedir('PUT', `${recurso}/${Number(id)}`, {}, cuerpo);
       // Un 200 con <errors> (u otra cosa) no es una escritura confirmada: se exige el mismo recurso con el mismo id.
       let confirmado;
-      try { confirmado = desdeXml(respuesta); } catch { throw new ErrorPrestaShop('PS_RESPUESTA'); }
-      if (confirmado.recurso !== singular || String(confirmado.datos?.id) !== String(Number(id))) throw new ErrorPrestaShop('PS_RESPUESTA');
+      try { confirmado = confirmacionXml(respuesta, singular); } catch { throw new ErrorPrestaShop('PS_RESPUESTA'); }
+      if (String(confirmado?.id) !== String(Number(id))) throw new ErrorPrestaShop('PS_RESPUESTA');
       return datos;
     },
     /** POST de un recurso nuevo: `singular` es product, category… Devuelve los datos creados (con id). */

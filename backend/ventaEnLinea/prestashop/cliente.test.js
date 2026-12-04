@@ -137,3 +137,13 @@ test('un PUT que responde 200 con errores en el cuerpo no cuenta como hecho', as
     text: async () => (o.method === 'PUT' ? '<prestashop><errors><error><message>no</message></error></errors></prestashop>' : doc) }) });
   await assert.rejects(c.cambiar('products', 1, { active: '0' }), e => e.codigo === 'PS_RESPUESTA');
 });
+
+test('un PUT con respuesta truncada o con errores junto al producto no cuenta como hecho', async () => {
+  const doc = '<prestashop><product><id><![CDATA[1]]></id><active><![CDATA[1]]></active></product></prestashop>';
+  for (const malo of ['<prestashop><product><id>1</id>',
+    '<prestashop><product><id>1</id></product><errors><error><message>no</message></error></errors></prestashop>']) {
+    const c = crearCliente({ url: 'https://x', llave: 'k', fetchImpl: async (_, o) => ({ status: 200,
+      text: async () => (o.method === 'PUT' ? malo : doc) }) });
+    await assert.rejects(c.cambiar('products', 1, { active: '0' }), e => e.codigo === 'PS_RESPUESTA', malo);
+  }
+});
