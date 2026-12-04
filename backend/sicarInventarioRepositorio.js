@@ -93,6 +93,39 @@ function crearRepositorioInventario(sqlite) {
       WHERE (@sucursal IS NULL OR e.sucursal_id = @sucursal)
       ORDER BY e.sucursal_id, length(e.art_id), e.art_id`),
     agentes: sqlite.prepare('SELECT sucursal_id, version, version_recibida_en, costos_recibidos_en FROM sicar_inventario_agentes'),
+    foto: sqlite.prepare(`INSERT INTO sicar_inventario_fotos (fecha, sucursal_id, estado, piezas_diezmilesimas, articulos_positivos,
+        negativos, sin_costo, costo_cero, iva_pendiente, sin_catalogo, sin_confirmar, subtotal_centavos, total_centavos,
+        capturado_desde, capturado_hasta, recibido_hasta, costo_desde, agente_version, motivos, criterio, departamentos, firma, calculado_en)
+      VALUES (@fecha, @sucursal_id, @estado, @piezas_diezmilesimas, @articulos_positivos, @negativos, @sin_costo, @costo_cero,
+        @iva_pendiente, @sin_catalogo, @sin_confirmar, @subtotal_centavos, @total_centavos, @capturado_desde, @capturado_hasta,
+        @recibido_hasta, @costo_desde, @agente_version, @motivos, @criterio, @departamentos, @firma, @calculado_en)
+      ON CONFLICT(fecha, sucursal_id) DO UPDATE SET estado=excluded.estado, piezas_diezmilesimas=excluded.piezas_diezmilesimas,
+        articulos_positivos=excluded.articulos_positivos, negativos=excluded.negativos, sin_costo=excluded.sin_costo,
+        costo_cero=excluded.costo_cero, iva_pendiente=excluded.iva_pendiente, sin_catalogo=excluded.sin_catalogo,
+        sin_confirmar=excluded.sin_confirmar, subtotal_centavos=excluded.subtotal_centavos, total_centavos=excluded.total_centavos,
+        capturado_desde=excluded.capturado_desde, capturado_hasta=excluded.capturado_hasta, recibido_hasta=excluded.recibido_hasta,
+        costo_desde=excluded.costo_desde, agente_version=excluded.agente_version, motivos=excluded.motivos, criterio=excluded.criterio,
+        departamentos=excluded.departamentos, firma=excluded.firma, calculado_en=excluded.calculado_en`),
+    borrarCierre: sqlite.prepare('DELETE FROM sicar_inventario_cierres WHERE mes=? AND sucursal_id=?'),
+    cierre: sqlite.prepare(`INSERT INTO sicar_inventario_cierres (mes, sucursal_id, art_id, cantidad_diezmilesimas, departamento, clave,
+        descripcion, costo_estado, pre_compra_prom, precio_compra, impuestos, fuente, costo_unitario_centavos, valor_centavos, estado,
+        capturado_en, recibido_en, costo_capturado_en, criterio, calculado_en)
+      VALUES (@mes, @sucursal_id, @art_id, @cantidad_diezmilesimas, @departamento, @clave, @descripcion, @costo_estado,
+        @pre_compra_prom, @precio_compra, @impuestos, @fuente, @costo_unitario_centavos, @valor_centavos, @estado,
+        @capturado_en, @recibido_en, @costo_capturado_en, @criterio, @calculado_en)`),
+    historial: sqlite.prepare(`SELECT * FROM sicar_inventario_fotos WHERE fecha >= @desde AND fecha <= @hasta
+      AND (@sucursal IS NULL OR sucursal_id = @sucursal) ORDER BY fecha, sucursal_id`),
+    leerCierre: sqlite.prepare(`SELECT * FROM sicar_inventario_cierres WHERE mes = @mes AND (@sucursal IS NULL OR sucursal_id = @sucursal)
+      ORDER BY sucursal_id, length(art_id), art_id`),
+    fotoDe: sqlite.prepare('SELECT * FROM sicar_inventario_fotos WHERE fecha = ? ORDER BY sucursal_id'),
+    // Huella barata de "algo cambió" para no recalcular cada minuto si no llegó nada (conteos + última recepción por tabla).
+    marca: sqlite.prepare(`SELECT
+        (SELECT count(*) || ':' || ifnull(max(actualizado_en), '') || ':' || ifnull(sum(existencia_diezmilesimas), '') FROM sicar_existencias)
+        || '|' || (SELECT count(*) || ':' || ifnull(max(recibido_en), '') FROM sicar_inventario_costos)
+        || '|' || (SELECT count(*) || ':' || ifnull(max(recibido_en), '') FROM sicar_inventario_confirmaciones)
+        || '|' || (SELECT count(*) || ':' || ifnull(max(version_recibida_en), '') || ifnull(max(costos_recibidos_en), '')
+          FROM sicar_inventario_agentes)
+        || '|' || (SELECT count(*) || ':' || ifnull(max(actualizado_en), '') FROM sicar_articulos) AS marca`),
   };
 
   function guardarCosto({ sucursalId, articulo, capturadoEn, recibidoEn }) {
@@ -132,8 +165,25 @@ function crearRepositorioInventario(sqlite) {
     }));
   }
   const leerAgentes = () => s.agentes.all();
+  const json = (valor, vacio) => (valor === null || valor === undefined ? vacio : JSON.parse(valor));
+  const fotoLeida = f => ({ ...f, motivos: json(f.motivos, []), departamentos: json(f.departamentos, []) });
 
-  return { guardarCosto, confirmarExistencia, darDeBaja, aplicarExistencias, leerBaseInventario, leerAgentes, conexion: () => sqlite };
+  // Las escrituras de foto y cierre las llama tableroInventarioFotos.js dentro de UNA transacción suya.
+  const guardarFoto = foto => s.foto.run(foto);
+  function reemplazarCierre(mes, sucursalId, filas) {
+    s.borrarCierre.run(mes, sucursalId);
+    for (const fila of filas) s.cierre.run(fila);
+  }
+  const leerHistorial = ({ desde, hasta, sucursalId = null }) => s.historial
+    .all({ desde, hasta, sucursal: sucursalId === null ? null : Number(sucursalId) }).map(fotoLeida);
+  const leerCierre = ({ mes, sucursalId = null }) => s.leerCierre
+    .all({ mes, sucursal: sucursalId === null ? null : Number(sucursalId) }).map(f => ({ ...f, impuestos: json(f.impuestos, null) }));
+  const leerFotosDelDia = fecha => s.fotoDe.all(fecha).map(fotoLeida);
+  const marcaInventario = () => s.marca.get().marca;
+
+  return { guardarCosto, confirmarExistencia, darDeBaja, aplicarExistencias, leerBaseInventario, leerAgentes, guardarFoto,
+    reemplazarCierre, leerHistorial, leerCierre, leerFotosDelDia, marcaInventario, transaccion: fn => sqlite.transaction(fn),
+    conexion: () => sqlite };
 }
 
 module.exports = { crearRepositorioInventario, migrarInventario, TABLAS_INVENTARIO, impuestosCanonicos };
