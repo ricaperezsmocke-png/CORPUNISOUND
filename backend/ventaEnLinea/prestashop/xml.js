@@ -97,11 +97,18 @@ function tieneMezcla(nodo) {
 
 /** Devuelve el XML original con `cambios` (solo texto, solo campos sencillos que ya existen) y sin los campos `quitar`.
  *  Falla cerrando (PS_RESPUESTA) con XML mal formado, con otro recurso que el esperado, o con texto mezclado. */
-function cambiarXml(texto, cambios, { quitar = [], recurso: esperado } = {}) {
+// XML válido con UNA sola raíz, <prestashop> (el validador acepta dos raíces seguidas: `...</prestashop><errors/>`).
+function arbolUnico(texto) {
   if (typeof texto !== 'string' || XMLValidator.validate(texto) !== true) throw new Error('PS_RESPUESTA');
   let arbol;
   try { arbol = parserCrudo.parse(texto); } catch { throw new Error('PS_RESPUESTA'); }
-  const raiz = arbol?.prestashop;
+  if (!arbol || Object.keys(arbol).length !== 1 || !Object.hasOwn(arbol, 'prestashop')) throw new Error('PS_RESPUESTA');
+  return arbol;
+}
+
+function cambiarXml(texto, cambios, { quitar = [], recurso: esperado } = {}) {
+  const arbol = arbolUnico(texto);
+  const raiz = arbol.prestashop;
   const recursos = raiz && typeof raiz === 'object' && !Array.isArray(raiz) ? Object.keys(raiz).filter(k => !k.startsWith('@_')) : [];
   if (recursos.length !== 1 || (esperado && recursos[0] !== esperado)) throw new Error('PS_RESPUESTA');
   const nodo = raiz[recursos[0]];
@@ -118,8 +125,7 @@ function cambiarXml(texto, cambios, { quitar = [], recurso: esperado } = {}) {
 
 /** Respuesta de una escritura: XML completo y válido con UN solo recurso, el esperado. Si no, PS_RESPUESTA. */
 function confirmacionXml(texto, esperado) {
-  if (typeof texto !== 'string' || XMLValidator.validate(texto) !== true) throw new Error('PS_RESPUESTA');
-  const raiz = parserCrudo.parse(texto)?.prestashop;
+  const raiz = arbolUnico(texto).prestashop;
   const recursos = raiz && typeof raiz === 'object' && !Array.isArray(raiz) ? Object.keys(raiz).filter(k => !k.startsWith('@_')) : [];
   if (recursos.length !== 1 || recursos[0] !== esperado) throw new Error('PS_RESPUESTA');
   return desdeXml(texto).datos;

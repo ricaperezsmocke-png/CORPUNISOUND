@@ -295,3 +295,32 @@ test('una clave de aviso no canonica (ps:01) no se toma como producto', async t 
   await correrCiclo({ sqlite, cliente, leerCatalogo: catalogo(sqlite, []) });
   assert.deepEqual(falso.peticiones.slice(inicio).filter(x => x.metodo === 'PUT'), []);
 });
+
+test('muchos ajenos pendientes se consultan en lotes acotados', async t => {
+  const { sqlite, falso, cliente } = await preparar(t);
+  const { registrarAviso } = require('./registro');
+  for (let i = 1; i <= 120; i++) registrarAviso(sqlite, 'ERROR_AL_APAGAR', `ps:${1000 + i}`, null);
+  const pendientes = () => sqlite.prepare("SELECT count(*) n FROM venta_web_ps_avisos WHERE atendido = 0").get().n;
+  for (let vuelta = 0; vuelta < 3; vuelta++) await correrCiclo({ sqlite, cliente, leerCatalogo: catalogo(sqlite, []) });
+  const consultas = falso.peticiones.filter(p => p.url.includes('filter%5Bid%5D') || p.url.includes('filter[id]'));
+  for (const p of consultas) assert.ok(decodeURIComponent(p.url).split('|').length <= 50, 'lote de 50 como maximo');
+  assert.equal(pendientes(), 0, 'en tres vueltas se cierran los 120 borrados');
+});
+
+test('si la lista de pendientes viene incompleta, el que falta no se da por borrado', async t => {
+  const { sqlite, falso, cliente } = await preparar(t);
+  const { registrarAviso } = require('./registro');
+  const a = falso.crear('products', { reference: 'demo_a', active: '0' });
+  const b = falso.crear('products', { reference: 'demo_b', active: '0' });
+  const stockB = falso.datos.stock_availables.find(s => Number(s.id_product) === Number(b.id));
+  Object.assign(stockB, { quantity: '5', out_of_stock: '1' });
+  registrarAviso(sqlite, 'ERROR_AL_APAGAR', `ps:${a.id}`, null);
+  registrarAviso(sqlite, 'ERROR_AL_APAGAR', `ps:${b.id}`, null);
+  const lista = cliente.lista.bind(cliente);
+  cliente.lista = async (recurso, query = {}) => {
+    const r = await lista(recurso, query);
+    return query['filter[id]'] ? r.filter(p => Number(p.id) !== Number(b.id)) : r;
+  };
+  await correrCiclo({ sqlite, cliente, leerCatalogo: catalogo(sqlite, []) });
+  assert.deepEqual([stockB.quantity, stockB.out_of_stock], ['0', '0'], 'el que faltaba igual se corrigio');
+});

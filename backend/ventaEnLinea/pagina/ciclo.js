@@ -78,6 +78,19 @@ async function revisarExistencias(cliente, sqlite, cicloId, ahora) {
   return corregidos;
 }
 
+const PENDIENTES_POR_VUELTA = 50;
+
+/** Solo un 404 del producto mismo cuenta como borrado; faltar en una lista (que pudo venir incompleta) no basta. */
+async function borradoEnPagina(cliente, id) {
+  try {
+    await cliente.get(`products/${id}`, { display: '[id]' });
+    return false;
+  } catch (e) {
+    if (e?.codigo === 'MANTENIMIENTO') throw e;
+    return e?.status === 404;
+  }
+}
+
 /** Barrido de todo lo prendido en la página. `revisados`: los nuestros que revisarMapeados ya atendió en esta vuelta; si esa
  *  lectura falló, los nuestros prendidos se apagan aquí (re-revisión de Codex 3-dic). También reintenta los ajenos que
  *  quedaron apagados pero con la existencia sin corregir (ya no salen entre los prendidos). */
@@ -101,8 +114,9 @@ async function apagarAjenos(cliente, sqlite, revisados, cicloId, ahora) {
     }
     apagados++;
   }
+  // Lote acotado por vuelta (URL corta); los más viejos primero: un reintento fallido vuelve a la cola por su ultima_vez.
   const pendientes = sqlite.prepare(`SELECT clave FROM venta_web_ps_avisos
-    WHERE codigo = 'ERROR_AL_APAGAR' AND clave LIKE 'ps:%' AND atendido = 0`).all();
+    WHERE codigo = 'ERROR_AL_APAGAR' AND clave LIKE 'ps:%' AND atendido = 0 ORDER BY ultima_vez, id LIMIT ?`).all(PENDIENTES_POR_VUELTA);
   // Solo claves canónicas (ps:<id> sin ceros a la izquierda): otra forma nunca se cerraría y se reescribiría cada vuelta.
   const ids = pendientes.filter(f => /^ps:[1-9]\d{0,9}$/.test(f.clave)).map(f => Number(f.clave.slice(3)))
     .filter(id => !vistos.has(id) && !locales.has(id));
@@ -110,8 +124,11 @@ async function apagarAjenos(cliente, sqlite, revisados, cicloId, ahora) {
     const existen = new Set((await cliente.lista('products', { 'filter[id]': `[${ids.join('|')}]`, display: '[id]' }))
       .map(p => Number(p.id)));
     for (const id of ids) {
-      // Borrado de la página: ya no hay nada que apagar ni corregir; el aviso se cierra en vez de reintentarse siempre.
-      if (!existen.has(id)) { resolverAviso(sqlite, 'ERROR_AL_APAGAR', `ps:${id}`); continue; }
+      if (!existen.has(id) && await borradoEnPagina(cliente, id)) {
+        // Borrado de la página (404 confirmado uno por uno): nada que apagar ni corregir; el aviso se cierra.
+        resolverAviso(sqlite, 'ERROR_AL_APAGAR', `ps:${id}`);
+        continue;
+      }
       await apagarSinCortar(cliente, sqlite, { idProduct: id }, cicloId, ahora);
     }
   }

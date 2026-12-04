@@ -147,3 +147,11 @@ test('un PUT con respuesta truncada o con errores junto al producto no cuenta co
     await assert.rejects(c.cambiar('products', 1, { active: '0' }), e => e.codigo === 'PS_RESPUESTA', malo);
   }
 });
+
+test('un PUT con dos raices (producto y errores afuera) no cuenta como hecho', async () => {
+  const doc = '<prestashop><product><id><![CDATA[1]]></id><active><![CDATA[1]]></active></product></prestashop>';
+  const malo = '<prestashop><product><id>1</id><active>0</active></product></prestashop><errors/>';
+  const c = crearCliente({ url: 'https://x', llave: 'k', fetchImpl: async (_, o) => ({ status: 200,
+    text: async () => (o.method === 'PUT' ? malo : doc) }) });
+  await assert.rejects(c.cambiar('products', 1, { active: '0' }), e => e.codigo === 'PS_RESPUESTA');
+});
