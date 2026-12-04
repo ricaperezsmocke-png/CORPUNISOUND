@@ -79,7 +79,21 @@ ORDER BY art_id
 LIMIT 20;
 ```
 
-La consulta exacta del impuesto y su JOIN quedan **por confirmar en SICAR real** con los resultados anteriores. No hay un nombre de columna fiscal sustentado que permita escribir ese JOIN hoy. Una tasa visible no prueba si el costo ya incluye IVA: contrastar artículos conocidos y una compra real contra la pantalla de SICAR y sus importes antes/con impuesto; verificar también exentos y tasas distintas, si existen. No inferir 16% por ubicación ni aplicar IVA dos veces. Verificar precisión y escala de los costos. Las consultas de diagnóstico manual no requieren ampliar indiscriminadamente la guardia SQL del agente.
+_(Resuelto: ver «Evidencia de SICAR real — Innotec» abajo.)_ Una tasa visible no prueba si el costo ya incluye IVA: contrastar artículos conocidos y una compra real contra la pantalla de SICAR y sus importes antes/con impuesto; verificar también exentos y tasas distintas, si existen. No inferir 16% por ubicación ni aplicar IVA dos veces. Verificar precisión y escala de los costos. Las consultas de diagnóstico manual no requieren ampliar indiscriminadamente la guardia SQL del agente.
+
+### Evidencia de SICAR real — Innotec, 2026-12-04 (solo lectura)
+
+SICAR 4.0 «Yum Kaax», MySQL 5.6.47. Resultado: **el costo del artículo NO incluye IVA.**
+
+- `articulo.precioCompra` (última compra) y `articulo.preCompraProm` (promedio): `DECIMAL(20,3)`, **sin IVA**.
+- `articulo.imp_id` está en NULL; la asignación real es `articuloimpuesto(art_id, imp_id)` → `impuesto(imp_id, nombre, impuesto DECIMAL(20,6) = tasa en %, tras, aplicarIVA, tipoFactor, status)`. Un artículo puede tener varias filas.
+- Catálogo en Innotec: 1 «I.V.A.» 16 activo; 3 «I.V.A.16» 16 activo; 6 «IVA 8» 8 activo; 2 «tasa 0» 0 borrado (status -1); 4/5 IEPS exento borrados. Ninguno retenido. No existe bandera de «costo con impuesto incluido» (`compraconf.modImpuestos=1`, `ventaconf.venderSinImpuestos=0` no cambian la base).
+- Prueba: 10 artículos contra su última línea de compra (`detallec.precioSin/precioCon`): costo = `precioSin` exacto en los 10; = `precioCon`/1.16. Encabezados de compra cuadran subtotal × 1.16 = total. Global: 473 de 620 artículos con compra vigente coinciden con `precioSin/factor`, 2 con `precioCon`, 145 otra cosa (costo editado o cambiado por traspaso/ajuste), 312 sin compra (llegaron por traspaso).
+- Existencia > 0: 933 artículos, **0 con costo cero**, todos con impuesto 1 (16%).
+
+**Regla fiscal confirmada (versión de criterio `sicar4-sin-iva-v1`):** costo con IVA = costo SICAR × (1 + suma de tasas de `impuesto` con `tras=1`, `status=1` y `tipoFactor='Tasa'` asignadas en `articuloimpuesto`) / 100. Tasa 0 o exento → costo igual. Artículo sin ninguna fila de impuesto vigente → estado `iva_pendiente` (no inferir 16%). Calcular en centavos exactos, redondear al final por artículo a 2 decimales con medio hacia arriba. El agente envía, junto al costo original, la lista de tasas vigentes del artículo; el servidor aplica la regla. En cada tienda nueva el agente confirma que existen `articuloimpuesto` e `impuesto` con esas columnas (diagnóstico de la tarea 10); si faltan, `iva_pendiente` para esa tienda.
+
+**Riesgo conocido, no resuelto por este plan:** cables y terminales con costo de rollo/bolsa pero vendidos por metro/pieza inflan el valor. Se reporta como observación; no se corrige en esta entrega.
 
 **Bloqueo acotado:** la tarea 3 puede entregar el estado `iva_pendiente`; la parte de conversión fiscal y el adaptador de impuesto de la tarea 10 solo se habilitan con esta evidencia. Si falta una columna, el agente sigue enviando cantidades y reporta capacidad de costo incompleta. Una columna ausente no derriba ventas ni compras.
 
