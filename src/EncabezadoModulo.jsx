@@ -14,6 +14,7 @@ const TITULOS = {
   garantias:  "Garantías",
   gastos:     "Gastos",
   estado_cuenta: "Estado de Cuenta",
+  cuentas_banco: "Cuentas Bancarias",
   roles:      "Roles y Personal",
   crm:        "CRM",
   corte:      "Corte de Caja",

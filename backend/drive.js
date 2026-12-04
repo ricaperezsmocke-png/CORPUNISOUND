@@ -237,6 +237,21 @@ async function asegurarCarpetaDepositosSucursal(DB, sucursal) {
   });
 }
 
+async function asegurarCarpetaCuentasBancoRaiz(DB) {
+  return asegurarCarpeta(DB, {
+    guardada: DB.drive.carpeta_cuentas_banco_id, nombre: "Comprobantes de Cuentas Bancarias",
+    guardar: (id) => { DB.drive.carpeta_cuentas_banco_id = id; },
+  });
+}
+
+async function asegurarCarpetaCuentaBanco(DB, cuenta) {
+  return asegurarCarpeta(DB, {
+    guardada: cuenta.drive_folder_id, nombre: cuenta.nombre || `Cuenta ${cuenta.id}`,
+    padre: () => asegurarCarpetaCuentasBancoRaiz(DB),
+    guardar: (id) => { cuenta.drive_folder_id = id; },
+  });
+}
+
 async function asegurarCarpetaActividadesRaiz(DB) {
   return asegurarCarpeta(DB, {
     guardada: DB.drive.carpeta_actividades_id, nombre: "Evidencias de Actividades",
@@ -364,6 +379,7 @@ module.exports = {
   asegurarCarpetaGarantia,
   asegurarCarpetaGastosRaiz, asegurarCarpetaGastosSucursal,
   asegurarCarpetaDepositosRaiz, asegurarCarpetaDepositosSucursal,
+  asegurarCarpetaCuentaBanco,
   asegurarCarpetaActividadesRaiz, asegurarCarpetaActividadesSucursal, asegurarCarpetaCorporativo,
   asegurarCarpetaRespaldos, CARPETA_RESPALDOS_NOMBRE,
   subirArchivoADrive, eliminarArchivoDeDrive, descargarArchivoDeDrive,

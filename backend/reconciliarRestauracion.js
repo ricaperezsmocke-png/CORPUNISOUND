@@ -44,6 +44,16 @@ function reconciliarTrasRestaurar(db) {
   db.pos.sucursales = reconciliarSucursalesCedis(db.pos.sucursales);
   reconciliarRoles(db);
 
+  // Los respaldos anteriores a cuentas bancarias no traen sus listas ni contadores.
+  if (db.cuenta_comun) {
+    for (const clave of ["cuentas", "movimientos_cuenta", "saldos_banco", "bitacora_cuentas"]) {
+      if (!Array.isArray(db.cuenta_comun[clave])) db.cuenta_comun[clave] = [];
+    }
+    for (const clave of ["ultimo_id_cuenta", "ultimo_id_movimiento_cuenta", "ultimo_id_saldo_banco"]) {
+      if (typeof db.cuenta_comun[clave] !== "number") db.cuenta_comun[clave] = 0;
+    }
+  }
+
   // Un respaldo anterior a Gerencia de Ventas no trae esta colección.
   if (!db.pos.tareas_venta || !Array.isArray(db.pos.tareas_venta.tareas)) {
     db.pos.tareas_venta = nuevoEstadoTareasVenta();
