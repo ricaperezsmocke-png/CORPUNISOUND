@@ -240,12 +240,13 @@ function efectoMovimiento(m, cuentaId) {
 
 /**
  * Saldo que el sistema espera en la cuenta al cierre de `hastaFecha`. Se calcula al vuelo y nunca
- * se guarda. `null` si la cuenta no tiene saldo inicial: nunca un $0 inventado. Solo cuenta lo
+ * se guarda. `null` si falta el saldo inicial o el cierre consultado es anterior a su fecha. Solo cuenta lo
  * fechado DESPUÉS del saldo inicial (que es el saldo al cierre de ese día). Suma en centavos.
  */
 function saldoCalculado(DB, cuentaId, hastaFecha = fechaLocal()) {
   const cuenta = buscarCuenta(DB, cuentaId);
   if (cuenta.saldo_inicial == null) return null;
+  if (hastaFecha < cuenta.saldo_inicial_fecha) return null;
   const cuentaEnSaldo = (fecha) => fecha > cuenta.saldo_inicial_fecha && fecha <= hastaFecha;
   let total = centavos(cuenta.saldo_inicial);
   for (const d of DB.cuenta_comun.depositos || []) {

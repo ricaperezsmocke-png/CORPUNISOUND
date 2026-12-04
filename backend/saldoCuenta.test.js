@@ -172,6 +172,29 @@ test("saldo real: diferencia contra lo calculado a esa fecha y se recalcula al c
   assert.strictEqual(r.diferencia, 250.2);
 });
 
+test("corregir el inicial a una fecha posterior al saldo del banco deja la diferencia en null", async () => {
+  const DB = prepararDB();
+  capturarSaldoInicial(DB, 1, { saldo: 1000, fecha: "2026-11-30" }, usuario);
+  await capturarSaldoBanco(DB, 1, { saldo: 1000, fecha: "2026-12-01" }, usuario, drive);
+  assert.strictEqual(resumenCuentas(DB, HASTA).find((c) => c.id === 1).diferencia, 0);
+
+  capturarSaldoInicial(DB, 1, {
+    saldo: 1500, fecha: "2026-12-02", motivo: "Corregir importe y fecha del cierre inicial",
+  }, usuario);
+  const resumen = resumenCuentas(DB, HASTA).find((c) => c.id === 1);
+  assert.strictEqual(resumen.diferencia, null);
+  assert.strictEqual(resumen.calculado_a_esa_fecha, null);
+  assert.strictEqual(saldoCalculado(DB, 1, "2026-12-01"), null);
+  assert.strictEqual(saldoCalculado(DB, 1, "2026-12-02"), 1500);
+  assert.strictEqual(resumen.saldo_calculado, 1500);
+  assert.deepStrictEqual(resumen.ultimo_saldo_real, {
+    fecha: "2026-12-01", saldo: 1000, capturado_por: "Contador",
+  });
+  const detalle = detalleCuenta(DB, 1, { fecha_inicio: "2026-11-30", fecha_fin: "2026-12-01" });
+  assert.strictEqual(detalle.cuenta.id, 1);
+  assert.deepStrictEqual(detalle.renglones, []);
+});
+
 test("la diferencia se mide a la fecha del saldo real, no a hoy", async () => {
   const { DB } = await escenario();
   await capturarSaldoBanco(DB, 1, { saldo: 1149.9, fecha: "2026-12-01" }, usuario, drive);
