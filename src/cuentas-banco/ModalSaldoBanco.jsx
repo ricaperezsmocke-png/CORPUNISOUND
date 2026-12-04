@@ -97,7 +97,9 @@ export default function ModalSaldoBanco({ cuenta, modo, onCerrar, onGuardado }) 
           {error && <div className={errorCajaCls}>{error}</div>}
           <p className="text-xs text-slate-500">
             {inicial
-              ? "Es el saldo al cierre del día que elijas. Lo de ese día ya no se suma; el sistema suma y resta a partir del día siguiente."
+              ? "Escribe la cifra con que cerró el banco ESE día, tal como aparece en el estado de cuenta. "
+                + "Si cambias la fecha, cambia también la cifra. Lo de ese día ya está incluido en esa cifra; "
+                + "el sistema suma y resta a partir del día siguiente."
               : "Escribe lo que dice el banco al cierre del día. El sistema lo compara contra lo que calcula a esa misma fecha."}
           </p>
           {corrigiendo && (

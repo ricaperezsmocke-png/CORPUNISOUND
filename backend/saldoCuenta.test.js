@@ -28,7 +28,9 @@ test("saldo inicial rechaza depósitos del mismo día sin cambiar cuenta ni bit�
   dep.cuenta_id = "1";
   const antes = JSON.stringify(DB.cuenta_comun);
   assert.throws(() => capturarSaldoInicial(DB, "1", { saldo: 50000, fecha: "2026-12-01" }, usuario), {
-    message: "Ya hay depósitos o movimientos de esta cuenta del 2026-12-01. Captura el saldo al cierre del día anterior.",
+    message: "Ya hay depósitos o movimientos de esta cuenta del 2026-12-01. "
+      + "Captura la cifra con que cerró el banco el 2026-11-30 (día anterior), sacada del estado de cuenta: "
+      + "no la de hoy con otra fecha, porque lo de este día se suma solo.",
   });
   assert.equal(JSON.stringify(DB.cuenta_comun), antes);
   capturarSaldoInicial(DB, 1, { saldo: 50000, fecha: "2026-11-30" }, usuario);
@@ -58,13 +60,27 @@ test("movimiento propio y traspaso entrante del mismo día bloquean incluso una 
     const antes = JSON.stringify(DB.cuenta_comun);
     const captura = { saldo: 30000, fecha: "2026-12-01", motivo: "Corrección" };
     assert.throws(() => capturarSaldoInicial(DB, 1, captura, usuario), {
-      message: "Ya hay depósitos o movimientos de esta cuenta del 2026-12-01. Captura el saldo al cierre del día anterior.",
+      message: "Ya hay depósitos o movimientos de esta cuenta del 2026-12-01. "
+        + "Captura la cifra con que cerró el banco el 2026-11-30 (día anterior), sacada del estado de cuenta: "
+        + "no la de hoy con otra fecha, porque lo de este día se suma solo.",
     });
     assert.equal(JSON.stringify(DB.cuenta_comun), antes);
     cancelarMovimientoCuenta(DB, mov.id, "Duplicado", usuario);
     capturarSaldoInicial(DB, 1, captura, usuario);
     assert.equal(saldoCalculado(DB, 1, HASTA), 30000);
   }
+});
+
+test("el aviso de saldo inicial muestra el cierre del año anterior", async () => {
+  const DB = prepararDB();
+  await deposito(DB, 8000, 1, "2026-01-01");
+  const antes = JSON.stringify(DB.cuenta_comun);
+  assert.throws(() => capturarSaldoInicial(DB, 1, { saldo: 50000, fecha: "2026-01-01" }, usuario), {
+    message: "Ya hay depósitos o movimientos de esta cuenta del 2026-01-01. "
+      + "Captura la cifra con que cerró el banco el 2025-12-31 (día anterior), sacada del estado de cuenta: "
+      + "no la de hoy con otra fecha, porque lo de este día se suma solo.",
+  });
+  assert.equal(JSON.stringify(DB.cuenta_comun), antes);
 });
 
 function prepararDB() {

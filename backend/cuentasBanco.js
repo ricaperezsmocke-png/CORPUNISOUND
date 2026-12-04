@@ -109,7 +109,12 @@ function capturarSaldoInicial(DB, id, { saldo, fecha, motivo }, usuario) {
     m.estatus === "activo" && m.fecha === fecha
     && (Number(m.cuenta_id) === cuenta.id || Number(m.cuenta_destino_id) === cuenta.id));
   if (depositoDelDia || movimientoDelDia) {
-    throw new Error(`Ya hay depósitos o movimientos de esta cuenta del ${fecha}. Captura el saldo al cierre del día anterior.`);
+    const diaAnterior = new Date(`${fecha}T00:00:00Z`);
+    diaAnterior.setUTCDate(diaAnterior.getUTCDate() - 1);
+    const cierreAnterior = diaAnterior.toISOString().slice(0, 10);
+    throw new Error(`Ya hay depósitos o movimientos de esta cuenta del ${fecha}. `
+      + `Captura la cifra con que cerró el banco el ${cierreAnterior} (día anterior), sacada del estado de cuenta: `
+      + "no la de hoy con otra fecha, porque lo de este día se suma solo.");
   }
   const razon = typeof motivo === "string" ? motivo.trim() : "";
   if (cuenta.saldo_inicial != null && !razon) throw new Error("El motivo es obligatorio para corregir el saldo inicial");
