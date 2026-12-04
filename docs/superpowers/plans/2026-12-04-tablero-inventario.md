@@ -37,11 +37,11 @@ Se revisaron `CLAUDE.md`, `AGENTS.md`, el spec `2026-12-01-tablero-negocio-desig
 | Una marca permanente para artículos nuevos y otra caché para costos | No reutilizar cursores diarios ni cambiar el mapa de cantidades que entiende la versión anterior. Facilita reintentos y reversión. |
 | Versión de agente 1.1.0 | Cambia protocolo opcional y frecuencia de catálogo; se conservan dependencias y estado compatible. |
 
-No se decide aquí si un costo cero representa mercancía legítimamente gratuita. Se conserva el cero recibido y se presenta como «Costo cero por confirmar» hasta resolver la pregunta de negocio; no se lo confunde con ausencia ni se publica una valuación definitiva basada en esa duda.
+**Decisión de Victor (2026-12-04): todo costo cero se trata como costo faltante.** Se conserva el cero recibido como evidencia, pero el artículo cuenta en «N artículos sin costo» igual que un costo ausente: no suma $0 al inventario ni se considera mercancía gratuita. La pantalla y el CSV lo listan para que se corrija en SICAR.
 
 ## Preguntas abiertas para Victor
 
-- ¿Hay artículos con existencia positiva cuyo costo real sea legítimamente cero, o todo costo cero debe revisarse como costo faltante? La respuesta define su inclusión en la valuación definitiva. Mientras no se resuelva, conservar el dato y señalarlo; no sustituirlo por otro costo inventado.
+- ~~¿Costo cero legítimo o faltante?~~ **Resuelta 2026-12-04: faltante.** No sustituirlo por otro costo inventado (promedio 0 todavía toma última compra si es positiva; si ambos son 0, faltante).
 
 La autorización para instalar en las tiendas se pide sobre el paquete probado de la tarea 14. No hace falta otra decisión de negocio para construir la pantalla, las cantidades, el historial y la recepción de costos originales.
 
@@ -122,7 +122,7 @@ Crear en el esquema SICAR, con migración repetible y sin alterar columnas de ta
 | `sicar_inventario_costos` | PK tienda/artículo; importe original TEXT, fuente, estado, impuesto JSON validado, costo con IVA en centavos TEXT nullable, versión del criterio fiscal, `capturado_en`, `recibido_en`. |
 | `sicar_inventario_confirmaciones` | PK tienda/artículo; fecha de captura del sobre y recepción de la última cantidad. Se escribe también para agentes viejos. |
 | `sicar_inventario_agentes` | PK tienda; última versión anunciada y fecha de recepción de capacidad de costos. No usarla como prueba de cobertura completa. |
-| `sicar_inventario_fotos` | PK fecha local/tienda; piezas en diezmilésimas TEXT, artículos positivos, sin costo, costo cero pendiente, IVA pendiente, negativos, subtotal en centavos TEXT, total nullable, estado/cobertura, capturado desde/hasta, recibido hasta, calculado en, versión del criterio y departamento JSON. |
+| `sicar_inventario_fotos` | PK fecha local/tienda; piezas en diezmilésimas TEXT, artículos positivos, sin costo (incluye costo cero), IVA pendiente, negativos, subtotal en centavos TEXT, total nullable, estado/cobertura, capturado desde/hasta, recibido hasta, calculado en, versión del criterio y departamento JSON. |
 | `sicar_inventario_cierres` | PK mes/tienda/artículo; cantidad, departamento/clave/descripción de ese momento, costo original, fuente, impuesto, costo utilizable nullable, valor en centavos, estado y fechas. Solo foto por artículo de cierre de mes. |
 
 Las fotos de tiendas sin agente no deben exigir una fila en `sicar_tiendas`: usar el catálogo de sucursales del negocio para enumerar tiendas físicas. No crear agentes ficticios para satisfacer una FK. Las tablas por artículo sí pueden referir la tienda SICAR. Los JSON de departamento se validan y ordenan de forma determinista.
@@ -184,11 +184,11 @@ node --preserve-symlinks --preserve-symlinks-main --test backend/sicarInventario
 
 **Firmas:** `normalizarCostoConIva(costo, criterioConfirmado)`, `valuarArticulo(fila, criterioConfirmado)`, `resumirInventario({ sucursales, filas, agentes, ahora, criterioConfirmado })`.
 
-1. Rojo: 0.1 y cantidades fraccionarias; producto a medio centavo; importes grandes sin desbordamiento; promedio positivo versus cero/nulo y última compra; negativos excluidos; cero pendiente y costo ausente diferenciados.
+1. Rojo: 0.1 y cantidades fraccionarias; producto a medio centavo; importes grandes sin desbordamiento; promedio positivo versus cero/nulo y última compra; negativos excluidos; costo cero y costo ausente cuentan ambos como sin costo (decisión de Victor), conservando el importe original 0 como evidencia.
 2. Rojo: mismo ID entre tiendas; artículo sin catálogo/departamento; CEDIS incluido una vez; ML excluido; tienda sin agente o sin filas da `null`, no 0; total incompleto conserva subtotal y contadores.
 3. Rojo: precio original 100 de IVA desconocido nunca produce 116 ni 100 como valor con IVA. Caso confirmado ya con IVA no vuelve a gravarse; caso confirmado sin IVA aplica exclusivamente la tasa verificada. Hasta la evidencia técnica, probar la interfaz con criterios inyectados, dejando el adaptador productivo en pendiente.
 4. Rojo: cantidad fresca/costo viejo, contacto reciente/existencia vieja, fecha de captura anterior a recepción; fecha de migración no rejuvenece nada. Usar `fechaLocal()` de `backend/fechas.js` para fechas de negocio.
-5. Implementar funciones puras y sumas en centavos; no introducir una regla de IVA en la UI. Resolver la pregunta de costo cero antes de habilitar su inclusión definitiva.
+5. Implementar funciones puras y sumas en centavos; no introducir una regla de IVA en la UI. Costo cero = sin costo: nunca suma al valor.
 
 ```powershell
 node --preserve-symlinks --preserve-symlinks-main --test backend/tableroInventario.test.js
@@ -260,10 +260,10 @@ node --preserve-symlinks --preserve-symlinks-main --test backend/tableroInventar
 
 **Firmas:** `presentarFilaInventario(fila)`, `prepararSerieInventario(fotos)`, `filasCSVInventario(resumen)`, `compararCierre(actual, cierre)` solo para presentación; el cálculo monetario viene del servidor.
 
-1. Rojo: agente viejo → «Falta actualizar el agente»; actualizado sin costo → «N artículos sin costo»; costo recibido sin base fiscal → «IVA por confirmar»; costo cero pendiente tiene su propio aviso; no hay `Number(null)` ni `valor || 0`.
+1. Rojo: agente viejo → «Falta actualizar el agente»; actualizado sin costo → «N artículos sin costo»; costo recibido sin base fiscal → «IVA por confirmar»; costo cero entra en el mismo «N artículos sin costo»; no hay `Number(null)` ni `valor || 0`.
 2. Rojo: datos viejos → «Sin confirmar desde …»; un contacto nuevo no cambia el texto; total pendiente y subtotal nunca se etiquetan igual. Priorizar estado de falta de inventario si tampoco existen cantidades.
 3. Rojo: curvas con `null` no se conectan ni bajan a cero; diferencia solo con cierres comparables; valor anterior cero permite diferencia absoluta y porcentaje no disponible.
-4. CSV incluye tienda, piezas, artículos positivos, valor definitivo, subtotal, faltantes, cero pendiente, negativos, estado fiscal, captura/recepción y frescura. Nulos son celda vacía acompañada de estado, no `$0`; encabezado distingue IVA. Reutilizar `descargarCSV(nombre, encabezados, filas)` y su protección contra fórmulas/comillas, probar nombres con coma/acentos y prefijos peligrosos.
+4. CSV incluye tienda, piezas, artículos positivos, valor definitivo, subtotal, sin costo (incluye cero), negativos, estado fiscal, captura/recepción y frescura. Nulos son celda vacía acompañada de estado, no `$0`; encabezado distingue IVA. Reutilizar `descargarCSV(nombre, encabezados, filas)` y su protección contra fórmulas/comillas, probar nombres con coma/acentos y prefijos peligrosos.
 
 ```powershell
 node --preserve-symlinks --preserve-symlinks-main --test src/tablero-negocio/utilInventario.test.js
@@ -375,7 +375,7 @@ Pop-Location
 
 Cinco casos prioritarios por su efecto en una persona real:
 
-1. **Costo cero o ausente:** Victor ve inventario con piezas pero sin costo, no una falsa empresa sin mercancía. Promedio 0 toma última compra; ambos 0 preservan evidencia y el estado pendiente hasta decisión. Subtotales y CSV no esconden faltantes.
+1. **Costo cero o ausente:** Victor ve inventario con piezas pero sin costo, no una falsa empresa sin mercancía. Promedio 0 toma última compra; ambos 0 cuentan como sin costo (decisión de Victor 2026-12-04). Subtotales y CSV no esconden faltantes.
 2. **IVA aplicado mal:** contador contrasta artículo ya gravado, sin gravar y desconocido. Nunca doble IVA ni 16% inferido. Desconocido deja valor definitivo vacío. La versión fiscal del cierre impide comparaciones incompatibles.
 3. **Tienda sin reportar:** cajera apagó PC a las 18:00; ventas recientes o tarea del servidor no rejuvenecen el inventario. Tienda sin agente aparece; fecha vieja visible y total pendiente. Revisión a 375 px verifica que el aviso no quede oculto.
 4. **Foto duplicada o cierre alterado:** doble temporizador/reinicio/reintento no duplica el total. Cierre previo permanece estable y respaldo viejo no deja fotos futuras; caída durante cierre no fabrica historia.
@@ -404,6 +404,6 @@ Repetir únicamente pruebas afectadas si hay correcciones. Claude ejecuta la sui
 
 ## Criterio de entrega
 
-La pantalla y el servidor pueden entregarse con agentes viejos: deben mostrar inventario conocido, tiendas sin datos y actualización pendiente. El agente puede entregar costo original antes de resolver el impuesto. El valor definitivo «a costo con IVA» se habilita solamente con evidencia fiscal, cobertura completa y resolución del caso de costo cero. El historial comienza en la fecha real de captura; no se promete historia anterior a esta entrega.
+La pantalla y el servidor pueden entregarse con agentes viejos: deben mostrar inventario conocido, tiendas sin datos y actualización pendiente. El agente puede entregar costo original antes de resolver el impuesto. El valor definitivo «a costo con IVA» se habilita solamente con evidencia fiscal, cobertura completa; los artículos sin costo (incluido el costo cero) no suman y se muestran siempre aparte con su cuenta. El historial comienza en la fecha real de captura; no se promete historia anterior a esta entrega.
 
 Este documento no autoriza implementación, publicación ni instalación: es el plan solicitado. No se modificó código ni se ejecutaron pruebas de implementación al redactarlo.
