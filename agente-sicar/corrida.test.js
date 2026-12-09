@@ -21,7 +21,9 @@ async function preparar(t, estado = inicial()) {
     clientes: async cursor => cursor === '0' ? [c] : [], ventas: async () => vacia(),
     historial: async () => [], clientesIds: async () => [c], porIds: async () => vacia() };
   const deps = { fuente, reloj: () => Date.parse('2026-10-15T03:00:00Z'), esperar: async ms => pausas.push(ms),
-    log: m => mensajes.push(m), fetch: async (_, { body }) => {
+    log: m => mensajes.push(m), fetch: async (_, { body, method }) => {
+      // GET de estado: servidor anterior a inventario_costos_v1 (sin lista de capacidades).
+      if (method === 'GET') return { status: 200, json: async () => ({ schema_version: 1, siguiente_secuencia: '1' }) };
       const lote = JSON.parse(body);
       lotes.push(lote);
       return { status: 200, json: async () => ({ next_sequence: String(BigInt(lote.sequence) + 1n) }) };
@@ -2183,4 +2185,257 @@ test('altas: una corrida fallida del catalogo diario no marca el dia', async t =
   const estado = await cargar(p.archivo);
   assert.equal(estado.articulos_dia, '2026-10-14');
   assert.equal(estado.articulos_ultimo_id, '0');
+});
+
+// ---- Tarea 11 (plan 2026-12-04): negociacion de costos, cambios de costo, marcador de vuelta completa ----
+const { huellaCosto } = require('./formato');
+const VERSION = require('./package.json').version;
+const IVA = { imp_id: '1', tasa: '16.000000', tras: 1, status: 1, tipoFactor: 'Tasa' };
+const conCosto = (n, valor = '3.0000', prom = '100.000', ultima = '110.000', impuestos = [IVA]) =>
+  ({ art_id: String(n), existencia: valor, preCompraProm: prom, precioCompra: ultima, impuestos });
+const costoDe = (prom = '100.000', ultima = '110.000', impuestos = [IVA]) => ({ estado: 'disponible', pre_compra_prom: prom,
+  precio_compra: ultima, impuestos: impuestos === null ? null : impuestos.map(i => ({ imp_id: i.imp_id, tasa: i.tasa, tras: i.tras,
+    status: i.status, tipo_factor: i.tipoFactor })) });
+// Servidor nuevo: anuncia la capacidad en el GET de estado y acepta lotes como el falso de siempre.
+function servidorNuevo(p, { capacidades = ['inventario_costos_v1'] } = {}) {
+  const anterior = p.deps.fetch;
+  const gets = [];
+  p.deps.fetch = async (url, opciones) => {
+    if (opciones.method === 'GET') { gets.push(url); return { status: 200, json: async () => ({ schema_version: 1, capacidades }) }; }
+    return anterior(url, opciones);
+  };
+  return gets;
+}
+function conCostos(p, filas) {
+  const leidos = conExistencias(p, filas);
+  p.fuente.costosDisponibles = true;
+  const leer = p.fuente.existencias;
+  const opciones = [];
+  p.fuente.existencias = async (cursor, limite, extra) => { opciones.push(extra); return leer(cursor, limite); };
+  return { leidos, opciones };
+}
+const lotesExistencias = p => p.lotes.filter(l => l.existencias);
+test('costos: servidor viejo (sin capacidad) recibe exactamente el sobre de antes y no se piden costos a SICAR', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental' });
+  p.deps.reloj = DE_DIA;
+  const { opciones } = conCostos(p, [conCosto(1)]);
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  assert.deepEqual(mandadas(p), [[{ art_id: '1', existencia: '3.0000' }]]);
+  assert.ok(p.lotes.every(l => !Object.hasOwn(l, 'inventario_agente')));
+  assert.ok(opciones.every(o => !o?.costos));
+  assert.deepEqual((await cargar(p.archivo)).existencias_costos, {});
+});
+test('costos: servidor nuevo, primera vez manda el costo de todas, con version y marcador en el ultimo lote', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-15', existencias: { 1: '3.0000', 2: '-1.0000' } });
+  p.deps.reloj = DE_DIA;
+  const gets = servidorNuevo(p);
+  const { opciones } = conCostos(p, [conCosto(1), conCosto(2, '-1.0000', '0.000', '0.000', [])]);
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  assert.equal(gets.length, 1);
+  assert.ok(gets[0].endsWith('/api/integraciones/sicar/v1/estado'));
+  assert.ok(opciones.every(o => o?.costos === true));
+  assert.deepEqual(mandadas(p), [[{ art_id: '1', existencia: '3.0000', costo: costoDe() },
+    { art_id: '2', existencia: '-1.0000', costo: costoDe('0.000', '0.000', []) }]], 'cantidades iguales: el costo nuevo igual sale');
+  const [lote] = lotesExistencias(p);
+  assert.deepEqual(lote.inventario_agente, { version: VERSION }, 'sin vuelta completa no hay marcador');
+  const estado = await cargar(p.archivo);
+  assert.deepEqual(estado.existencias_costos, { 1: huellaCosto(costoDe()), 2: huellaCosto(costoDe('0.000', '0.000', [])) });
+});
+test('costos: mismo costo y cantidad no se repite; cambio de costo, impuesto o estado si, aunque la cantidad no cambie', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-15' });
+  p.deps.reloj = DE_DIA;
+  servidorNuevo(p);
+  const filas = [conCosto(1), conCosto(2), conCosto(3)];
+  conCostos(p, filas);
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  p.lotes.length = 0;
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  assert.equal(p.lotes.length, 0, 'nada cambio: no gasta envio');
+  filas[0] = conCosto(1, '3.0000', '101.000');
+  filas[1] = conCosto(2, '3.0000', '100.000', '110.000', [IVA, { ...IVA, imp_id: '6', tasa: '8.000000' }]);
+  filas[2] = conCosto(3, '3.0000', '-5.000');
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  assert.deepEqual(mandadas(p).flat().map(e => [e.art_id, e.existencia, e.costo.estado]),
+    [['1', '3.0000', 'disponible'], ['2', '3.0000', 'disponible'], ['3', '3.0000', 'invalido']]);
+  assert.ok(p.mensajes.includes('COSTO_INVALIDO'));
+  p.lotes.length = 0;
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  assert.equal(p.lotes.length, 0);
+});
+test('costos: la huella solo avanza con ACK; si el lote falla la siguiente corrida lo vuelve a mandar', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-15', existencias: { 1: '3.0000' } });
+  p.deps.reloj = DE_DIA;
+  servidorNuevo(p);
+  conCostos(p, [conCosto(1)]);
+  const fetch = p.deps.fetch;
+  p.deps.fetch = async (url, o) => (o.method !== 'GET' ? { status: 503, json: async () => ({}) } : fetch(url, o));
+  await ejecutar(p.archivo, { existencias: true }, { ...p.deps, intentos: 1 });
+  let estado = await cargar(p.archivo);
+  assert.deepEqual(estado.existencias_costos, {});
+  assert.ok(estado.pendiente);
+  p.deps.fetch = fetch;
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  estado = await cargar(p.archivo);
+  assert.deepEqual(estado.existencias_costos, { 1: huellaCosto(costoDe()) });
+  assert.equal(estado.pendiente, null);
+});
+test('marcador: vuelta completa de 1,200 en 3 lotes; solo el ultimo lo trae, con articulos = no nulas (ceros y negativas)', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-14',
+    existencias: { 5000: '1.0000' } });
+  let ahora = DE_DIA();
+  p.deps.reloj = () => (ahora += 1000);
+  servidorNuevo(p);
+  const filas = Array.from({ length: 1200 }, (_, i) => conCosto(i + 1, i % 3 === 0 ? '0.0000' : i % 3 === 1 ? '-2.0000' : '4.0000'));
+  conCostos(p, filas);
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  const lotes = lotesExistencias(p);
+  assert.deepEqual(lotes.map(l => l.existencias.length), [500, 500, 201]);
+  assert.ok(lotes.slice(0, -1).every(l => !l.inventario_agente.recorrido_completo));
+  const ultimo = lotes.at(-1);
+  const r = ultimo.inventario_agente.recorrido_completo;
+  assert.equal(r.articulos, 1200, 'la baja (null) no cuenta');
+  assert.deepEqual(ultimo.existencias.at(-1), { art_id: '5000', existencia: null });
+  assert.ok(Date.parse(r.iniciado_en) <= Date.parse(lotes[0].captured_at), 'empezo antes del primer lote');
+  assert.ok(Date.parse(r.iniciado_en) <= Date.parse(ultimo.captured_at));
+  assert.match(r.iniciado_en, /Z$/);
+  const estado = await cargar(p.archivo);
+  assert.equal(estado.existencias_dia, '2026-10-15');
+  assert.equal(Object.keys(estado.existencias_costos).length, 1200);
+  assert.equal(Object.hasOwn(estado.existencias_costos, '5000'), false);
+});
+test('marcador: vuelta que termina justo en pagina llena va en un lote con existencias []', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-14' });
+  p.deps.reloj = DE_DIA;
+  servidorNuevo(p);
+  conCostos(p, Array.from({ length: 500 }, (_, i) => conCosto(i + 1)));
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  const lotes = lotesExistencias(p);
+  const marcados = lotes.filter(l => l.inventario_agente?.recorrido_completo);
+  assert.equal(marcados.length, 1);
+  assert.equal(marcados[0], lotes.at(-1));
+  assert.equal(marcados[0].inventario_agente.recorrido_completo.articulos, 500);
+  assert.ok(Array.isArray(marcados[0].existencias));
+});
+test('marcador: con una existencia omitida por formato, sin vuelta completa o con servidor viejo, no se manda', async t => {
+  const omitida = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-14' });
+  omitida.deps.reloj = DE_DIA;
+  servidorNuevo(omitida);
+  conCostos(omitida, [conCosto(1), conCosto(2, '1.12345')]);
+  await ejecutar(omitida.archivo, { existencias: true }, omitida.deps);
+  assert.ok(lotesExistencias(omitida).length);
+  assert.ok(lotesExistencias(omitida).every(l => !l.inventario_agente?.recorrido_completo));
+  const parcial = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-15', existencias: { 1: '1.0000' } });
+  parcial.deps.reloj = DE_DIA;
+  servidorNuevo(parcial);
+  conCostos(parcial, [conCosto(1), conCosto(2)]);
+  await ejecutar(parcial.archivo, { existencias: true }, parcial.deps);
+  assert.ok(lotesExistencias(parcial).every(l => !l.inventario_agente?.recorrido_completo), 'solo cambios: no es vuelta completa');
+  const viejo = await preparar(t, { ...inicial(), fase: 'incremental' });
+  viejo.deps.reloj = DE_DIA;
+  conCostos(viejo, [conCosto(1)]);
+  await ejecutar(viejo.archivo, { existencias: true }, viejo.deps);
+  assert.ok(lotesExistencias(viejo).every(l => !Object.hasOwn(l, 'inventario_agente')));
+});
+test('marcador: si una pagina falla a media vuelta no se manda y el dia no se marca', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-14' });
+  p.deps.reloj = DE_DIA;
+  servidorNuevo(p);
+  conCostos(p, Array.from({ length: 700 }, (_, i) => conCosto(i + 1)));
+  const leer = p.fuente.existencias;
+  p.fuente.existencias = async (cursor, limite, extra) => { if (cursor !== '0') throw new Error('MYSQL_CAIDO'); return leer(cursor, limite, extra); };
+  await assert.rejects(ejecutar(p.archivo, { existencias: true }, p.deps), /MYSQL_CAIDO/);
+  assert.equal(p.lotes.length, 0);
+  assert.equal((await cargar(p.archivo)).existencias_dia, '2026-10-14');
+});
+test('marcador: un lote de la vuelta que no llega corta la vuelta; la siguiente corrida rehace la vuelta con marcador nuevo', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-14' });
+  let ahora = DE_DIA();
+  p.deps.reloj = () => (ahora += 1000);
+  servidorNuevo(p);
+  conCostos(p, Array.from({ length: 700 }, (_, i) => conCosto(i + 1)));
+  const fetch = p.deps.fetch;
+  let n = 0;
+  p.deps.fetch = async (url, o) => (o.method !== 'GET' && JSON.parse(o.body).existencias && ++n === 2
+    ? { status: 503, json: async () => ({}) } : fetch(url, o));
+  await ejecutar(p.archivo, { existencias: true }, { ...p.deps, intentos: 1 });
+  assert.ok(lotesExistencias(p).every(l => !l.inventario_agente.recorrido_completo));
+  p.lotes.length = 0;
+  p.deps.fetch = async (url, o) => (o.method !== 'GET' ? { status: 503, json: async () => ({}) } : fetch(url, o));
+  await ejecutar(p.archivo, { existencias: true }, { ...p.deps, intentos: 1 });
+  assert.ok(p.mensajes.includes('EXISTENCIAS_DESCARTADAS'));
+  p.deps.fetch = fetch;
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  const lotes = lotesExistencias(p).slice(-2);
+  assert.deepEqual(lotes.map(l => l.existencias.length), [500, 200]);
+  assert.equal(lotes[0].inventario_agente.recorrido_completo, undefined);
+  assert.equal(lotes[1].inventario_agente.recorrido_completo.articulos, 700);
+  assert.equal((await cargar(p.archivo)).existencias_dia, '2026-10-15');
+});
+test('costos: GET de estado caido, 404 o en mantenimiento: sobre legado y la sincronizacion sigue', async t => {
+  for (const respuesta of [null, { status: 404 }, { status: 405 }, { status: 503 }, { status: 500 }, { status: 200, datos: { capacidades: 'x' } }]) {
+    const p = await preparar(t, { ...inicial(), fase: 'incremental' });
+    p.deps.reloj = DE_DIA;
+    conCostos(p, [conCosto(1)]);
+    p.fuente.ventas = async cursor => cursor === '0' ? { filas: [v], clientes: [c], detalles: [d] } : vacia();
+    const fetch = p.deps.fetch;
+    p.deps.fetch = async (url, o) => {
+      if (o.method !== 'GET') return fetch(url, o);
+      if (!respuesta) throw new Error('red');
+      return { status: respuesta.status, json: async () => respuesta.datos ?? {} };
+    };
+    await ejecutar(p.archivo, { existencias: true }, p.deps);
+    assert.deepEqual(mandadas(p), [[{ art_id: '1', existencia: '3.0000' }]], JSON.stringify(respuesta));
+    assert.equal(p.lotes.filter(l => l.ventas.length).length, 1);
+    assert.equal((await cargar(p.archivo)).detenido, null);
+  }
+});
+test('costos: el GET respeta el ritmo compartido de 6 s con los lotes', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-15' });
+  const instante = DE_DIA();
+  p.deps.reloj = () => instante;
+  servidorNuevo(p);
+  conCostos(p, [conCosto(1)]);
+  await guardar(p.archivo, { ...(await cargar(p.archivo)), ultimo_envio: instante - 1000 });
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  assert.deepEqual(p.pausas.filter(ms => ms >= 5000).slice(0, 2), [5000, 6000], 'el GET espera su turno y el lote espera al GET');
+});
+test('costos: sin columnas de costo con servidor nuevo manda sin_columnas y la existencia', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-15' });
+  p.deps.reloj = DE_DIA;
+  servidorNuevo(p);
+  conExistencias(p, [existencia(1)]);
+  p.fuente.costosDisponibles = false;
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  assert.deepEqual(mandadas(p), [[{ art_id: '1', existencia: '3.0000',
+    costo: { estado: 'sin_columnas', pre_compra_prom: null, precio_compra: null, impuestos: null } }]]);
+  assert.ok(p.mensajes.includes('COSTOS_SIN_COLUMNAS'));
+});
+test('costos: una baja borra su huella; si vuelve a ser vigente se manda con su costo', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-15' });
+  p.deps.reloj = DE_DIA;
+  servidorNuevo(p);
+  const filas = [conCosto(1), conCosto(2)];
+  conCostos(p, filas);
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  filas.pop();
+  p.lotes.length = 0;
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  assert.deepEqual(mandadas(p), [[{ art_id: '2', existencia: null }]], 'la baja nunca lleva costo');
+  assert.deepEqual(Object.keys((await cargar(p.archivo)).existencias_costos), ['1']);
+  filas.push(conCosto(2));
+  p.lotes.length = 0;
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  assert.deepEqual(mandadas(p), [[{ art_id: '2', existencia: '3.0000', costo: costoDe() }]]);
+});
+test('costos: logs sin importes', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental' });
+  p.deps.reloj = DE_DIA;
+  servidorNuevo(p);
+  conCostos(p, [conCosto(1, '3.0000', '-777.123')]);
+  const { registrar } = require('./estado');
+  const lineas = [];
+  p.deps.log = registrar(x => lineas.push(x));
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  assert.ok(lineas.includes('COSTO_INVALIDO art_id=1 codigo=COSTO_INVALIDO'), JSON.stringify(lineas));
+  assert.ok(lineas.every(x => !x.includes('777') && !x.includes('110.000')));
 });

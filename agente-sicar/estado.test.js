@@ -349,3 +349,16 @@ test('articulos_ultimo_id: un estado.json de antes arranca en 0 y rechaza valore
     await assert.rejects(cargar(archivo), /ESTADO_INVALIDO/);
   }
 });
+test('existencias_costos: un estado.json de antes o con huellas raras arranca vacio sin detener nada', async t => {
+  const archivo = await entorno(t);
+  const viejo = inicial();
+  delete viejo.existencias_costos;
+  await guardar(archivo, viejo);
+  assert.deepEqual((await cargar(archivo)).existencias_costos, {});
+  await guardar(archivo, { ...viejo, existencias_costos: { 5: '0123456789abcdef' } });
+  assert.deepEqual((await cargar(archivo)).existencias_costos, { 5: '0123456789abcdef' });
+  for (const raro of [[], 'x', { 0: '0123456789abcdef' }, { 5: 'corta' }, { 5: 7 }]) {
+    await guardar(archivo, { ...viejo, existencias_costos: raro });
+    assert.deepEqual((await cargar(archivo)).existencias_costos, {});
+  }
+});

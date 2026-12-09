@@ -2,8 +2,10 @@ const { setTimeout: pausa } = require('node:timers/promises');
 const { createHash } = require('node:crypto');
 const { cargar, guardar, bloquear, LIMITE_AVISOS } = require('./estado');
 const { cliente, venta, esPublico, sobre, cabe, esHorarioHistorico, id, clienteSeguro, ventaSegura, articuloSeguro,
-  proveedorSeguro, existenciaSegura, corteSeguro, traspasoSeguro, compraSegura } = require('./formato');
-const { enviarPendiente } = require('./envio');
+  proveedorSeguro, existenciaSegura, corteSeguro, traspasoSeguro, compraSegura, costoSeguro, huellaCosto } = require('./formato');
+const { enviarPendiente, consultarCapacidades } = require('./envio');
+// Versión que se anuncia en inventario_agente (solo con un servidor que anuncia inventario_costos_v1).
+const VERSION = require('./package.json').version;
 const MAXIMO_LOTES_POR_CORRIDA = 300;
 const MAXIMO_PAGINAS_POR_CORRIDA = 1000;
 // Ventas bajo el cursor que se releen por si otra caja las confirmó tarde (ids asignados antes, guardadas después).
@@ -39,6 +41,13 @@ function agregar(lote, elemento) {
   if (elemento.proveedor) (lote.proveedores ??= []).push(elemento.proveedor);
   // La fila nunca es null (su existencia sí puede serlo: artículo que dejó de ser vigente).
   if (elemento.existencia) (lote.existencias ??= []).push(elemento.existencia);
+  // 1.1.0, solo con servidor que anuncia inventario_costos_v1: la versión del agente y, en el ÚLTIMO lote de una vuelta
+  // completa de existencias, el marcador recorrido_completo (que exige la llave existencias, aunque sea []).
+  if (elemento.agente) lote.inventario_agente ??= { version: elemento.agente };
+  if (elemento.recorrido) {
+    lote.existencias ??= [];
+    lote.inventario_agente = { version: elemento.agente ?? VERSION, recorrido_completo: elemento.recorrido };
+  }
   // Aviso de vida (venta en línea E2): solo el último elemento de una vuelta completa de existencias lo trae.
   if (elemento.aviso_vida) {
     lote.existencias_comparadas_en = elemento.aviso_vida.en;
@@ -61,10 +70,11 @@ function sinIdsRepetidos(filas) {
 const vacio = lote => !lote.clientes.length && !lote.ventas.length && !lote.articulos?.length && !lote.proveedores?.length
   && !lote.existencias?.length && !lote.cortes?.length && !lote.mostrador?.length && !lote.traspasos?.length
   && !lote.traspasos_omitidos?.length && !lote.compras?.length && !lote.compras_omitidas?.length
-  && lote.existencias_comparadas_en === undefined;
+  && lote.existencias_comparadas_en === undefined && lote.inventario_agente === undefined;
 // Solo un lote de existencias, cortes y/o traspasos (validos u omitidos) se puede descartar; nunca uno que traiga clientes, ventas, artículos,
 // proveedores o mostrador (la carga de mostrador mueve su cursor solo al confirmar, pero sus ventas sí cuentan).
 const descartable = lote => (!!lote.existencias?.length || lote.existencias_comparadas_en !== undefined
+  || lote.inventario_agente !== undefined
   || !!lote.cortes?.length || !!lote.traspasos?.length
   || !!lote.traspasos_omitidos?.length || !!lote.compras?.length || !!lote.compras_omitidas?.length)
   && !lote.clientes?.length
@@ -146,6 +156,10 @@ async function ejecutar(archivo, config, deps) {
     if (omitido) omitir('CLIENTE_OMITIDO', omitido);
     return salida;
   };
+  // Negociación de costos de ESTA corrida (nunca se guarda: un servidor revertido no hereda un «sí» viejo). null = sin
+  // preguntar; el envío la baja a false si el servidor rechaza lo de 1.1.0 y ya no lo anuncia.
+  const negociacion = { costos: null };
+  const envio = { ...deps, negociacion };
   const liberar = deps.bloqueado ? async () => {} : await bloquear(archivo);
   if (!liberar) { log('OTRA_CORRIDA_ACTIVA'); return; }
   try {
@@ -198,7 +212,7 @@ async function ejecutar(archivo, config, deps) {
     }
     if (estado.pendiente) {
       if (!permitido(JSON.parse(estado.pendiente.bytes).mode)) return;
-      if (!await enviarPendiente(archivo, estado, config, deps)) {
+      if (!await enviarPendiente(archivo, estado, config, envio)) {
         // Lo más importante del agente son las ventas: un lote de SOLO existencias y/o cortes que agotó sus intentos (5xx,
         // red, 409) se descarta sin aplicar sus cambios: cortes_cursor y cortes_enviados quedan como estaban y esos cortes
         // se vuelven a leer y mandar. Si el servidor sí lo había aceptado, el siguiente lote recibe 409 SECUENCIA_INCORRECTA
@@ -262,7 +276,7 @@ async function ejecutar(archivo, config, deps) {
         estado.pendiente = { bytes: JSON.stringify(actual), ...(pedidos ? { reenvio: pedidos } : {}),
           cambios: { enviadas, ...(mostrador ? { mostrador_enviadas: mostrador } : {}), ...(i === grupos.length - 1 ? cambios : {}) } };
         await guardar(archivo, estado);
-        if (!await enviarPendiente(archivo, estado, config, deps)) return false;
+        if (!await enviarPendiente(archivo, estado, config, envio)) return false;
       }
       await esperar(1000);
       return true;
@@ -420,10 +434,19 @@ async function ejecutar(archivo, config, deps) {
       if (!fuente.existenciasDisponibles) { avisarUnaVez('EXISTENCIAS_NO_DISPONIBLES'); return true; }
       // Vuelta completa en la primera corrida del día (1.1.0): tiendas que apagan la PC a las 18:00.
       const completa = deps.existenciasAhora ? true : vueltaPendienteHoy(estado.existencias_dia, hoy);
+      // Costos (1.1.0): solo si el servidor anuncia inventario_costos_v1 en ESTA corrida. Si no, el sobre de 1.0.0.
+      if (negociacion.costos === null) negociacion.costos = await consultarCapacidades(archivo, estado, config, envio) === true;
+      const costos = negociacion.costos;
+      if (costos) {
+        avisarUnaVez('COSTOS_ACTIVOS');
+        if (!fuente.costosDisponibles) avisarUnaVez('COSTOS_SIN_COLUMNAS');
+      } else avisarUnaVez('COSTOS_NO_ANUNCIADOS');
+      // Inicio de la vuelta: antes de leer la primera página. Va en el marcador si la vuelta se completa.
+      const iniciadoEn = new Date(reloj()).toISOString();
       const actuales = new Map();
       const omitidas = new Set();
       for (let cursor = '0'; ;) {
-        const filas = await fuente.existencias(cursor, EXISTENCIAS_POR_LOTE);
+        const filas = await fuente.existencias(cursor, EXISTENCIAS_POR_LOTE, { costos });
         if (!filas.length) break;
         const siguiente = id(filas.at(-1).art_id);
         // El cursor solo avanza: una página que no avanza (SICAR devolviendo basura) no deja el ciclo dando vueltas.
@@ -433,7 +456,15 @@ async function ejecutar(archivo, config, deps) {
           const { existencia, omitido } = existenciaSegura(fila);
           if (omitido) { avisarUnaVez('EXISTENCIA_OMITIDA', omitido.art_id, omitido); omitidas.add(omitido.art_id); continue; }
           // Un art_id repetido lo rechaza el servidor (ID_DUPLICADO, 422) y detendría el agente: se queda el primero.
-          if (!actuales.has(existencia.art_id)) actuales.set(existencia.art_id, existencia.existencia);
+          if (actuales.has(existencia.art_id)) continue;
+          const dato = { existencia: existencia.existencia };
+          if (costos) {
+            const { costo, aviso } = costoSeguro(fila, fuente.costosDisponibles);
+            if (aviso) avisarUnaVez(aviso.codigo, aviso.art_id, aviso);
+            dato.costo = costo;
+            dato.huella = huellaCosto(costo);
+          }
+          actuales.set(existencia.art_id, dato);
         }
       }
       // Vuelta completa leída: este es el instante del aviso de vida (solo con el interruptor; un servidor viejo lo rechaza).
@@ -442,8 +473,11 @@ async function ejecutar(archivo, config, deps) {
       const aviso = config.aviso_de_vida === true && listaOmitidas.length <= 500
         ? { en: new Date(reloj()).toISOString(), omitidas: listaOmitidas } : null;
       const confirmadas = estado.existencias;
-      const items = [...actuales].filter(([art_id, valor]) => completa || confirmadas[art_id] !== valor)
-        .map(([art_id, existencia]) => ({ art_id, existencia }));
+      const huellas = estado.existencias_costos;
+      // Con costos también sale la que solo cambió de costo (o nunca lo confirmó: la primera vez, todas).
+      const items = [...actuales].filter(([art_id, x]) => completa || confirmadas[art_id] !== x.existencia
+        || (costos && huellas[art_id] !== x.huella))
+        .map(([art_id, x]) => ({ art_id, existencia: x.existencia, ...(costos ? { costo: x.costo } : {}) }));
       // Una omitida (dato que no se sabe leer) no se borra: el servidor conserva lo último confirmado y, si no se vuelve a
       // confirmar, la pantalla la muestra en gris tras 36 h.
       const bajas = Object.keys(confirmadas).filter(art_id => !actuales.has(art_id) && !omitidas.has(art_id))
@@ -453,22 +487,32 @@ async function ejecutar(archivo, config, deps) {
         // Sin cambios: con aviso de vida se manda un lote que solo dice «comparé todo a esta hora».
         return aviso ? transmitir([{ aviso_vida: aviso }], {}, 'incremental') : true;
       }
+      // Marcador de vuelta completa (revisión 2026-12-09): solo si se mandan TODAS las vigentes en esta vuelta, sin
+      // omitidas. articulos = existencias no nulas mandadas en ella (ceros y negativas incluidas), cada una una vez.
+      const marcar = costos && completa && !omitidas.size;
+      if (costos && completa && omitidas.size) avisarUnaVez('VUELTA_SIN_MARCA');
+      const recorrido = marcar ? { iniciado_en: iniciadoEn, articulos: actuales.size } : null;
       // Un tramo = un lote: transmitir() aplica sus cambios solo cuando el servidor confirma el último grupo de la llamada,
       // así el mapa local nunca guarda algo que el servidor no recibió.
-      let mapa = { ...confirmadas };
+      let mapa = { ...confirmadas }, firmas = { ...huellas };
       for (let i = 0; i < items.length || (i === 0 && completa); i += EXISTENCIAS_POR_LOTE) {
         const tramo = items.slice(i, i + EXISTENCIAS_POR_LOTE);
         mapa = { ...mapa };
+        firmas = { ...firmas };
         for (const { art_id, existencia } of tramo) {
-          if (existencia === null) delete mapa[art_id];
-          else mapa[art_id] = existencia;
+          if (existencia === null) { delete mapa[art_id]; delete firmas[art_id]; continue; }
+          mapa[art_id] = existencia;
+          if (costos) firmas[art_id] = actuales.get(art_id).huella;
         }
         const ultimo = i + EXISTENCIAS_POR_LOTE >= items.length;
-        const cambios = { existencias: mapa, ...(ultimo && completa ? { existencias_dia: hoy } : {}) };
-        const elementos = tramo.map(existencia => ({ existencia }));
+        const cambios = { existencias: mapa, existencias_costos: firmas, ...(ultimo && completa ? { existencias_dia: hoy } : {}) };
+        const agente = costos ? { agente: VERSION } : {};
+        const elementos = tramo.map(existencia => ({ existencia, ...agente }));
         if (ultimo && aviso) elementos.push({ aviso_vida: aviso });
+        if (ultimo && recorrido) elementos.push({ recorrido, ...agente });
         if (!await transmitir(elementos, cambios, 'incremental')) return false;
       }
+      if (recorrido) log('VUELTA_COMPLETA_MANDADA');
       return true;
     }
     const existenciasListas = await mandarExistencias();
