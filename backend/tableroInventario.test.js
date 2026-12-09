@@ -230,10 +230,25 @@ test('recorrido: una fila confirmada antes de que empezara la última vuelta cue
   assert.equal(t.frescura.fuera_del_recorrido, 1);
   assert.equal(t.frescura.sin_confirmar, 1);
   assert.ok(t.motivos.includes('sin_confirmar'));
-  // Una fila sin existencia que no llegó en la vuelta no cambia el dinero: no bloquea.
-  const cero = tienda(resumir([fila(), fila({ art_id: '8', existencia_diezmilesimas: 0, confirmado_capturado_en: antes })],
-    { agentes: conRecorrido() }), 1);
-  assert.equal(cero.estado, 'valuado');
+  // Revisión 2026-12-09 (Code Reviewer): también una fila en 0 o negativa que no se reconfirmó en la vuelta. Su cantidad
+  // real puede ser positiva hoy; si no llegó, la vuelta no la cubrió (el contrato cuenta ceros y negativos en articulos).
+  for (const existencia_diezmilesimas of [0, -10000]) {
+    const t = tienda(resumir([fila(), fila({ art_id: '8', existencia_diezmilesimas, confirmado_capturado_en: antes })],
+      { agentes: conRecorrido() }), 1);
+    assert.equal(t.estado, 'pendiente', String(existencia_diezmilesimas));
+    assert.equal(t.total_centavos, null);
+    assert.equal(t.frescura.fuera_del_recorrido, 1);
+  }
+});
+
+test('recorrido: marcador con 0 artículos más reenvío solo de positivos no da total definitivo con ceros sin reconfirmar', () => {
+  const antes = '2026-12-04T13:00:00.000Z';
+  const t = tienda(resumir([fila(), fila({ art_id: '8', existencia_diezmilesimas: 0, confirmado_capturado_en: antes }),
+    fila({ art_id: '9', existencia_diezmilesimas: -20000, confirmado_capturado_en: antes })],
+  { agentes: conRecorrido({ recorrido_articulos: 0 }) }), 1);
+  assert.equal(t.estado, 'pendiente');
+  assert.equal(t.total_centavos, null);
+  assert.equal(t.frescura.fuera_del_recorrido, 2);
 });
 
 test('recorrido: si llegaron menos artículos de los que el agente dice haber mandado, la vuelta no está completa', () => {

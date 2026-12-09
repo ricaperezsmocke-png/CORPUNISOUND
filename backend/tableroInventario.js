@@ -153,8 +153,9 @@ function resumirTienda(sucursal, filas, agente, ahora, criterio) {
     else { capturadoDesde = menor(capturadoDesde, confirmado); capturadoHasta = mayor(capturadoHasta, confirmado); }
     const enVuelta = dentroDeVuelta(f);
     if (enVuelta) c.enVuelta++;
-    // Con existencia y fuera de la última vuelta completa: el agente no la volvió a mandar; su cantidad no está confirmada.
-    if (vuelta !== null && confirmado !== null && !enVuelta && BigInt(f.existencia_diezmilesimas) > 0n) {
+    // Fuera de la última vuelta completa (también en 0 o negativa): el agente no la volvió a mandar; su cantidad real no
+    // está confirmada y hoy podría ser positiva.
+    if (vuelta !== null && confirmado !== null && !enVuelta) {
       c.fuera++;
       c.sinConfirmar++;
     }
