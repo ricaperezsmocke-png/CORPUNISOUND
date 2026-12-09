@@ -399,7 +399,7 @@ function impuestosSeguros(filas) {
     const tipo = f.tipoFactor ?? null;
     if (typeof f.tasa !== 'string' || !TASA_IMPUESTO.test(f.tasa) || (tras !== 0 && tras !== 1)
       || status === undefined || status < -128 || status > 127) return undefined;
-    if (tipo !== null && (typeof tipo !== 'string' || tipo.length > 20 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f�]/u.test(tipo))) {
+    if (tipo !== null && (typeof tipo !== 'string' || tipo.length > 20 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffd]/u.test(tipo))) {
       return undefined;
     }
     if (!vistos.has(imp_id)) vistos.set(imp_id, { imp_id, tasa: f.tasa, tras, status, tipo_factor: tipo });
