@@ -95,11 +95,13 @@ function presentarFrescura(f) {
 const RECORRIDO_INCOMPLETO = "El agente de esta tienda todavía no termina de mandar el inventario completo "
   + "(lo que se ve puede ser solo una parte); el total aparece cuando termine su vuelta completa";
 const recorridoIncompleto = (t) => Array.isArray(t.motivos) && t.motivos.includes("recorrido_incompleto");
+const vencida = (horas) => `El dato ya tiene más de ${horas} horas desde su última confirmación; se está volviendo a consultar`;
 
 /** Avisos de una tienda con datos, en el orden en que un dueño los atiende. */
 function avisosDeTienda(t) {
   const avisos = [];
   if (recorridoIncompleto(t)) avisos.push(RECORRIDO_INCOMPLETO);
+  if (Array.isArray(t.motivos) && t.motivos.includes("vencida")) avisos.push(vencida(t.frescura?.umbral_horas || 36));
   const noRecibido = t.costo_no_recibido > 0 ? t.costo_no_recibido : 0;
   const sinCostoSicar = t.sin_costo > noRecibido ? t.sin_costo - noRecibido : 0;
   if (noRecibido > 0) {
@@ -314,4 +316,44 @@ export function filasCSVInventario(resumen) {
   fila[ENCABEZADOS_CSV.indexOf("Comparación contra cierre anterior")] = tot.comparacion.texto;
   filas.push(fila);
   return { encabezados: ENCABEZADOS_CSV, filas };
+}
+
+/** Cada cuánto vuelve a consultar la pantalla abierta (además de al recuperar el foco). */
+export const INTERVALO_REFRESCO_MS = 10 * 60 * 1000;
+
+const INCOMPLETO = { disponible: false, motivo: "actual_incompleto" };
+
+// Momento en que vence el dato de una tienda: el más antiguo de captura, costo y vuelta completa, más el umbral.
+// null = no se puede saber (sin ninguna fecha válida): quien llama lo trata como vencido.
+function venceEn(frescura, umbralHoras) {
+  const f = frescura || {};
+  const fechas = [f.capturado_desde, f.costo_desde, f.recorrido_desde].filter((x) => x && Number.isFinite(Date.parse(x)));
+  if (!fechas.length) return null;
+  const masVieja = Math.min(...fechas.map((x) => Date.parse(x)));
+  return masVieja + umbralHoras * 3600 * 1000;
+}
+
+/**
+ * Caducidad local del resumen ya recibido: la pantalla puede quedarse abierta horas. Una tienda «valuado» cuyo dato
+ * más antiguo pasó el umbral deja de ser total (pasa a pendiente con su parcial), y con ella el total del negocio,
+ * hasta que llegue una respuesta nueva del servidor. Función pura: no toca el resumen original.
+ */
+export function caducarResumen(resumen, ahora) {
+  if (!resumen || !Array.isArray(resumen.tiendas)) return resumen;
+  const vencidas = [];
+  const tiendas = resumen.tiendas.map((t) => {
+    if (t.estado !== "valuado") return t;
+    const umbral = Number(t.frescura?.umbral_horas) > 0 ? Number(t.frescura.umbral_horas)
+      : Number(resumen.umbral_horas) > 0 ? Number(resumen.umbral_horas) : 36;
+    const vence = venceEn(t.frescura, umbral);
+    if (vence !== null && ahora < vence) return t;
+    vencidas.push(t.sucursal_id);
+    return { ...t, estado: "pendiente", total_centavos: null, motivos: [...(t.motivos || []), "vencida"],
+      frescura: { ...(t.frescura || {}), vieja: true }, comparacion: INCOMPLETO };
+  });
+  if (!vencidas.length) return resumen;
+  const total = resumen.total || {};
+  const pendientes = [...(total.pendientes || []), ...vencidas.filter((id) => !(total.pendientes || []).includes(id))];
+  return { ...resumen, tiendas,
+    total: { ...total, total_centavos: null, completo: false, pendientes, comparacion: INCOMPLETO } };
 }

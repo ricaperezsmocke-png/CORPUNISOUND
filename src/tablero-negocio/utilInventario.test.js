@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   pesosDeCentavos, piezasDeDiezmilesimas, presentarFilaInventario, presentarTotalInventario, presentarComparacion,
-  presentarDepartamentos, prepararSerieInventario, filasCSVInventario,
+  presentarDepartamentos, prepararSerieInventario, filasCSVInventario, caducarResumen, INTERVALO_REFRESCO_MS,
 } from "./utilInventario.js";
 import { descargarCSV } from "../reportes/exportarCSV.js";
 
@@ -332,4 +332,68 @@ test("artículos que no llegaron en la última vuelta completa se nombran así, 
 test("la vuelta completa vieja cuenta como el dato más antiguo de la frescura", () => {
   const fila = pendiente({ motivos: ["vieja"], frescura: { ...tienda().frescura, recorrido_desde: VIEJA, vieja: true } });
   assert.equal(presentarFilaInventario(fila, AHORA).frescura.texto, "Sin confirmar desde 01/12/2026 10:30");
+});
+
+// Pantalla abierta (revisión 2026-12-09): el «Al día» caduca solo, aunque nadie apriete Actualizar.
+const ABIERTO = {
+  fecha: "2026-12-04", consultado_en: AHORA, umbral_horas: 36,
+  tiendas: [
+    tienda({ frescura: { ...tienda().frescura, recorrido_desde: "2026-12-04T14:00:00.000Z", fuera_del_recorrido: 0 },
+      comparacion: { disponible: true, fecha: "2026-11-30", diferencia_centavos: "100", porcentaje: "1.0" } }),
+    tienda({ sucursal_id: 6, nombre: "CEDIS", tipo: "cedis", frescura: { ...tienda().frescura, capturado_desde: "2026-12-04T17:00:00.000Z",
+      costo_desde: "2026-12-04T17:00:00.000Z", recorrido_desde: "2026-12-04T16:00:00.000Z" } }),
+  ],
+  virtuales: [{ sucursal_id: 5, nombre: "MercadoLibre", tipo: "virtual", nota: "Virtual; inventario en tiendas" }],
+  total: { total_centavos: "24691356", subtotal_centavos: "24691356", piezas_diezmilesimas: "2500000", completo: true, pendientes: [],
+    tiendas_con_datos: 2, tiendas_incluidas: 2, comparacion: { disponible: true, fecha: "2026-11-30", diferencia_centavos: "5", porcentaje: "0.1" } },
+};
+
+test("caducidad local: antes del umbral no cambia nada", () => {
+  // El dato más antiguo de Ocosingo es la vuelta de las 14:00: vence a las 02:00 del día 6 (UTC).
+  assert.deepEqual(caducarResumen(ABIERTO, Date.parse("2026-12-06T01:59:59.000Z")), ABIERTO);
+  assert.equal(caducarResumen(null, Date.parse(AHORA)), null);
+});
+
+test("caducidad local: pasado el umbral se retira «Al día» y el total pasa a pendiente sin perder lo conocido", () => {
+  const ahora = Date.parse("2026-12-06T02:00:00.000Z");
+  const r = caducarResumen(ABIERTO, ahora);
+  const [oco, cedis] = r.tiendas;
+  assert.equal(oco.estado, "pendiente");
+  assert.equal(oco.total_centavos, null);
+  assert.equal(oco.subtotal_centavos, "12345678");
+  assert.equal(oco.frescura.vieja, true);
+  assert.ok(oco.motivos.includes("vencida"));
+  assert.equal(oco.comparacion.disponible, false);
+  assert.equal(cedis.estado, "valuado", "CEDIS vence hasta las 04:00 del día 6");
+  const fila = presentarFilaInventario(oco, ahora);
+  assert.equal(fila.importe.tipo, "pendiente");
+  assert.equal(fila.importe.texto, "Parcial: $123,456.78");
+  assert.doesNotMatch(fila.frescura.texto, /Al día/);
+  assert.match(fila.frescura.texto, /^Sin confirmar desde 04\/12\/2026 08:00/);
+  assert.ok(fila.avisos.some((a) => a.includes("más de 36 horas")), fila.avisos.join(" | "));
+  assert.equal(r.total.total_centavos, null);
+  assert.equal(r.total.completo, false);
+  assert.deepEqual(r.total.pendientes, [1]);
+  assert.equal(r.total.comparacion.disponible, false);
+  const total = presentarTotalInventario(r);
+  assert.equal(total.importe.tipo, "pendiente");
+  assert.match(total.importe.detalle, /Ocosingo/);
+  // El CSV descargado con la pantalla vencida tampoco dice «Valuado».
+  const { encabezados, filas } = filasCSVInventario(r);
+  assert.match(filas[0][encabezados.indexOf("Estado")], /^Total pendiente/);
+  assert.equal(filas[0][encabezados.indexOf("Inventario a costo con IVA (definitivo)")], "");
+  // El original no se toca: llega una respuesta nueva y se vuelve a evaluar desde cero.
+  assert.equal(ABIERTO.tiendas[0].estado, "valuado");
+});
+
+test("caducidad local: una tienda valuada sin ninguna fecha confirmada se trata como vencida (falla cerrando)", () => {
+  const sinFechas = { ...ABIERTO, tiendas: [tienda({ frescura: { ...tienda().frescura, capturado_desde: null, costo_desde: null } })],
+    total: { ...ABIERTO.total, tiendas_incluidas: 1 } };
+  const r = caducarResumen(sinFechas, Date.parse(AHORA));
+  assert.equal(r.tiendas[0].total_centavos, null);
+  assert.equal(r.total.total_centavos, null);
+});
+
+test("la pantalla vuelve a consultar cada 10 minutos", () => {
+  assert.equal(INTERVALO_REFRESCO_MS, 10 * 60 * 1000);
 });

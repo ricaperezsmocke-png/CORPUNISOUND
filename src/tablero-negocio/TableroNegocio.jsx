@@ -1,10 +1,10 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Download, RefreshCw } from "lucide-react";
 import { apiFetch } from "../api";
 import { mensajeDeFallo, mensajeSinConexion } from "../cargaSegura";
 import { descargarCSV } from "../reportes/exportarCSV";
 import { haceDiasLocal, hoyLocal } from "../fechas";
-import { fechaHora, filasCSVInventario } from "./utilInventario";
+import { caducarResumen, fechaHora, filasCSVInventario, INTERVALO_REFRESCO_MS } from "./utilInventario";
 import InventarioTiendas from "./InventarioTiendas.jsx";
 import HistorialInventario from "./HistorialInventario.jsx";
 
@@ -22,6 +22,8 @@ const botonCls = "flex items-center gap-1.5 neu-boton rounded-lg px-3 min-h-[44p
 const rangoCls = (activo) => `px-3 min-h-[40px] rounded-lg text-xs ${activo ? "bg-[#1a7fe8] text-white" : "neu-boton text-slate-600"}`;
 const errorCls = "bg-red-50 border border-red-300 text-red-700 text-sm rounded px-3 py-2 flex flex-wrap items-center gap-2";
 const seccionCls = "neu rounded-xl p-3 sm:p-4 space-y-3 min-w-0";
+// Reloj de la pantalla para la caducidad local: cada minuto se vuelve a evaluar si un «Al día» ya venció.
+const TIC_RELOJ_MS = 60 * 1000;
 
 /** Pide JSON y distingue «sin permiso», «falló» y «sin conexión»; nunca devuelve datos vacíos como si fueran ciertos. */
 async function pedir(ruta, queEs) {
@@ -54,6 +56,7 @@ export default function TableroNegocio() {
   const [historial, setHistorial] = useState(null);
   const [errorHistorial, setErrorHistorial] = useState(null);
   const [cargandoHistorial, setCargandoHistorial] = useState(true);
+  const [ahora, setAhora] = useState(() => Date.now());
   // Cada consulta lleva un número; la respuesta de una consulta vieja (rango anterior, pantalla cerrada) se descarta.
   const turnoResumen = useRef(0);
   const turnoHistorial = useRef(0);
@@ -96,12 +99,30 @@ export default function TableroNegocio() {
   }, []);
 
   useEffect(() => { cargarResumen(); }, [cargarResumen]);
+  // Pantalla abierta horas: vuelve a consultar cada 10 minutos y al regresar a la pestaña; el reloj corre cada minuto.
+  useEffect(() => {
+    const refrescar = () => { setAhora(Date.now()); cargarResumen(); };
+    const alVolver = () => { if (document.visibilityState === "visible") refrescar(); };
+    const consulta = setInterval(refrescar, INTERVALO_REFRESCO_MS);
+    const reloj = setInterval(() => setAhora(Date.now()), TIC_RELOJ_MS);
+    document.addEventListener("visibilitychange", alVolver);
+    window.addEventListener("focus", alVolver);
+    return () => {
+      clearInterval(consulta);
+      clearInterval(reloj);
+      document.removeEventListener("visibilitychange", alVolver);
+      window.removeEventListener("focus", alVolver);
+    };
+  }, [cargarResumen]);
   useEffect(() => { cargarHistorial(dias); }, [cargarHistorial, dias]);
 
+  // Lo que se pinta y se descarga: el resumen del servidor con la caducidad local aplicada.
+  const vista = useMemo(() => caducarResumen(resumen, ahora), [resumen, ahora]);
+
   const descargar = () => {
-    if (!resumen) return;
-    const { encabezados, filas } = filasCSVInventario(resumen);
-    descargarCSV(`inventario-a-costo-${resumen.fecha || hoyLocal()}.csv`, encabezados, filas);
+    if (!vista) return;
+    const { encabezados, filas } = filasCSVInventario(caducarResumen(resumen, Date.now()));
+    descargarCSV(`inventario-a-costo-${vista.fecha || hoyLocal()}.csv`, encabezados, filas);
   };
 
   if (denegado) {
@@ -125,7 +146,7 @@ export default function TableroNegocio() {
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
-            <button type="button" onClick={cargarResumen} disabled={cargando} className={botonCls}>
+            <button type="button" onClick={() => { setAhora(Date.now()); cargarResumen(); }} disabled={cargando} className={botonCls}>
               <RefreshCw size={15} className={cargando ? "animate-spin" : ""} /> Actualizar
             </button>
             <button type="button" onClick={descargar} disabled={!resumen} className={botonCls}>
@@ -139,7 +160,7 @@ export default function TableroNegocio() {
         {resumen && (resumen.tiendas || []).length === 0 && (
           <p className="text-slate-400 py-8 text-center">No hay tiendas dadas de alta.</p>
         )}
-        {resumen && (resumen.tiendas || []).length > 0 && <InventarioTiendas resumen={resumen} />}
+        {vista && (vista.tiendas || []).length > 0 && <InventarioTiendas resumen={vista} />}
         <p className="text-[11px] text-slate-400">
           El total del negocio solo aparece cuando todas las tiendas y CEDIS tienen cada artículo con costo, IVA confirmado y datos de
           las últimas 36 horas, y el agente de cada una terminó de mandar su inventario completo. Mientras falte algo verás
