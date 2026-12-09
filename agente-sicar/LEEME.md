@@ -129,11 +129,15 @@ manual autoriza trabajar de día en esa corrida; úsala de día solo con autoriz
 
 ### Lista de artículos (departamento y categoría)
 
-Ya terminada la carga inicial, el agente manda **una vez al día, de noche (20:00-07:00)**, la lista completa de
-artículos de SICAR con su departamento y su categoría; el CRM la usa para agrupar lo que compra cada cliente. Va en
-lotes aparte, después de las ventas, y si una corrida no la acaba, la siguiente sigue donde se quedó.
-Si la última vuelta completa fue antes de ayer o nunca se hizo, también se manda de día y continúa desde donde quedó
-si se interrumpe. Si se completó ayer o hoy, no se repite de día automáticamente.
+Ya terminada la carga inicial, el agente manda **una vez al día, en la primera corrida del día** (desde 1.1.0; antes
+era de noche o si estaba atrasada desde antes de ayer), la lista completa de artículos de SICAR con su departamento y su
+categoría; el CRM la usa para agrupar lo que compra cada cliente. Va en lotes aparte, después de las ventas, y si una
+corrida no la acaba, la siguiente sigue donde se quedó. Si ya se completó hoy, no se repite automáticamente.
+
+**Altas en cada corrida (1.1.0).** Además, en cada corrida (cada 5 minutos) manda los artículos dados de alta después de
+la última vuelta: los de número mayor al último que el servidor confirmó (`articulos_ultimo_id` en `estado.json`). Salen
+antes de existencias y compras, así una compra con artículos nuevos ya encuentra su clave y su descripción. Esto resuelve
+el «catálogo atrasado un día». No activa ninguna carga histórica.
 
 - **Viene apagada.** Se prende poniendo `"articulos": true` en `config.json`, y solo después de dos cosas: que el
   servidor de CORPUNISOUND ya tenga esta versión (uno viejo rechaza la lista y el agente se detendría, ventas
@@ -150,8 +154,8 @@ si se interrumpe. Si se completó ayer o hoy, no se repite de día automáticame
 Igual que los artículos, el agente manda **una vez al día, de noche (20:00-07:00)**, la lista de proveedores de SICAR
 (solo su número y su nombre). El Radar de Demanda la usa para que el vendedor diga con qué proveedor se consigue lo
 que pidió el cliente, y Compras ve lo pendiente agrupado por proveedor. Va en lotes aparte, después de los artículos.
-También se manda de día si la última vuelta completa fue antes de ayer o nunca se hizo; una vuelta interrumpida sigue
-desde donde quedó mientras esté atrasada. Si se completó ayer o hoy, no se repite de día automáticamente.
+Desde 1.1.0 la vuelta se hace en la primera corrida de cada día (de día o de noche); una vuelta interrumpida sigue
+desde donde quedó. Si ya se completó hoy, no se repite automáticamente.
 Los proveedores borrados en SICAR (`status` -1) no se mandan. En SICAR la tabla es `proveedor` y su número `pro_id`.
 
 - **Viene apagada.** Se prende poniendo `"proveedores": true` en `config.json`, y solo después de dos cosas: que el
@@ -179,9 +183,9 @@ existencia, con signo y 4 decimales tal cual las guarda SICAR (una negativa se m
   internet), el paquete de existencias se descarta (`EXISTENCIAS_DESCARTADAS`) para no frenar las ventas, y las
   existencias se vuelven a comparar y mandar cuando el servidor responda. Los artículos de ese paquete se vuelven a
   mandar aunque en SICAR hayan regresado al valor de antes (por si el servidor sí alcanzó a recibirlo).
-- **Una vez al día, de noche (20:00-07:00)**, manda todas aunque no hayan cambiado, para que el servidor sepa que
-  siguen al día. La primera vez manda todas (~13 paquetes). En una tienda que apaga la PC de noche, si la última
-  vuelta completa fue antes de ayer, la manda de día en la primera corrida.
+- **Una vez al día, en la primera corrida del día** (desde 1.1.0), manda todas aunque no hayan cambiado, para que el
+  servidor sepa que siguen al día. La primera vez manda todas (~13 paquetes). Si se corta, la siguiente corrida la
+  vuelve a hacer completa.
 - **Viene apagada.** Se prende poniendo `"existencias": true` en `config.json`, solo después de que el servidor de
   CORPUNISOUND tenga esta versión (uno viejo rechaza la colección y el agente se detendría, ventas incluidas) y de
   que `--verificar` confirme las columnas. Es independiente de `"articulos"` y `"proveedores"`.
@@ -200,6 +204,33 @@ existencia, con signo y 4 decimales tal cual las guarda SICAR (una negativa se m
 terminó, aunque no haya cambios. La página web usa esa hora: si CEDIS deja de avisar 30 minutos en horario de trabajo,
 pone todo en cero. Prenderlo **solo en CEDIS** y **solo cuando el servidor ya lo acepte** (si no, el servidor rechaza el
 lote con `PROPIEDAD_NO_DECLARADA` y el agente se detiene). Las otras tiendas no lo necesitan.
+
+### Costos de inventario (1.1.0)
+
+Para el Tablero del Negocio (inventario a costo por tienda), el agente 1.1.0 manda junto con cada existencia el **costo
+de SICAR tal cual**: `articulo.preCompraProm` (costo promedio) y `articulo.precioCompra` (última compra), que en SICAR 4.0
+vienen **sin IVA**, y los impuestos asignados al artículo (`articuloimpuesto` → `impuesto`: número, tasa, trasladado,
+estado y tipo de factor). **El agente no calcula el IVA ni elige el costo**: eso lo hace CORPUNISOUND con una regla
+única para todas las tiendas.
+
+- **No hay interruptor nuevo.** Va con `"existencias": true`. En cada corrida el agente le pregunta al servidor si ya
+  acepta costos (`GET .../v1/estado`, «capacidad» `inventario_costos_v1`). Si el servidor no lo anuncia (servidor
+  anterior, en mantenimiento o sin internet), manda exactamente lo mismo que 1.0.0 y nada se detiene.
+- **Primera vez:** manda el costo de todas las existencias. Después, en cada corrida, solo las que cambiaron de piezas
+  **o de costo/impuesto**, y una vez al día todas.
+- **Vuelta completa:** el último paquete de la vuelta diaria lleva la marca «mandé todas» (`recorrido_completo`) con
+  la hora de inicio y cuántas mandó. Sin esa marca reciente (36 h) CORPUNISOUND nunca da por completo el inventario de
+  la tienda. No se manda si la vuelta se cortó o si algún artículo se saltó por un dato raro (`VUELTA_SIN_MARCA`).
+- **Columnas faltantes:** si a una tienda le falta una columna de costo, manda las piezas con costo «sin columnas»
+  (`COSTOS_SIN_COLUMNAS`); si le faltan las de impuesto, esa tienda queda con «IVA por confirmar». Ventas, cortes,
+  compras y existencias siguen igual.
+- Un costo con formato raro (negativo, letras) se manda como «inválido» sin importe y queda `COSTO_INVALIDO art_id=…`
+  en el registro; la existencia sí se manda. Unos impuestos raros quedan como «no legibles» (`IMPUESTOS_INVALIDOS`).
+- **Servidor revertido:** si el servidor rechaza los costos (400 `PROPIEDAD_NO_DECLARADA`) y una nueva consulta confirma
+  que ya no los anuncia, el agente reenvía ese mismo paquete sin costos (`COSTOS_DEGRADADOS`), sin perder piezas ni
+  saltarse números. Si el servidor todavía los anuncia, no se detiene: guarda el paquete y lo reintenta en la
+  siguiente corrida (`COSTOS_RECHAZADOS`).
+- El registro nunca trae importes, solo números de artículo y códigos.
 
 ### Cortes de caja
 
@@ -400,6 +431,19 @@ En CORPUNISOUND → CRM → SICAR se ven los envíos recibidos.
 | `CORTE_FECHA_FUTURA cor_id=…` | La fecha del corte va más de 10 minutos adelantada respecto a esta PC. Se mandó sin esperar. | Revisar la hora de la PC de SICAR y la de esta PC. |
 | `CORTE_OMITIDO cor_id=… codigo=…` | Un corte con un dato que el agente no sabe leer. **Se saltó** y no aparece en CORPUNISOUND. | Avisar con la línea del registro. |
 | `CORTES_NO_DISPONIBLES` | `"cortes": true` pero no encontró las columnas de cortes. Sale en cada corrida. Todo lo demás sigue normal. | Correr `--verificar` y ajustar `COLUMNAS_CORTES`, o apagar `"cortes"`. |
+| `COSTOS_ACTIVOS` | (1.1.0) El servidor acepta costos: se mandan con las existencias. Sale una vez al día. | Nada. |
+| `COSTOS_NO_ANUNCIADOS` | (1.1.0) El servidor no anuncia costos (es anterior, o no se le pudo preguntar): se manda como 1.0.0. Sale una vez al día. | Nada si el servidor nuevo aún no se publica. Si ya se publicó y sigue saliendo varios días, avisar. |
+| `CAPACIDADES_NO_DISPONIBLES` | (1.1.0) No se pudo preguntar al servidor si acepta costos (internet). Esta corrida va sin costos. | Nada. |
+| `COSTOS_SIN_COLUMNAS` | (1.1.0) A este SICAR le falta una columna de costo. Las piezas se mandan; el costo, no. | Correr `--verificar-costos` y avisar. |
+| `COSTO_INVALIDO art_id=…` / `IMPUESTOS_INVALIDOS art_id=…` | (1.1.0) Un costo o un impuesto raro en ese artículo. La existencia sí se mandó. | Revisar el costo de ese artículo en SICAR. |
+| `VUELTA_COMPLETA_MANDADA` | (1.1.0) Se mandó la vuelta diaria completa con su marca. | Nada. |
+| `VUELTA_SIN_MARCA` | (1.1.0) La vuelta diaria se mandó, pero algún artículo se saltó por un dato raro: hoy la tienda no tendrá total definitivo. | Revisar los `EXISTENCIA_OMITIDA` del registro en SICAR. |
+| `RELOJ_TIENDA_ADELANTADO` | (1.1.0, viene del servidor) El paquete entró, pero la marca de vuelta completa no se registró porque **la hora de esta PC va adelantada** más de 10 minutos. | Corregir la fecha y hora de Windows de esta PC. |
+| `VUELTA_ANTERIOR_IGNORADA` | (1.1.0, viene del servidor) Llegó tarde la marca de una vuelta más vieja que la ya registrada. | Nada si es raro; si sale todos los días, revisar la hora de la PC. |
+| `AVISO_VIDA_RELOJ_ADELANTADO` | (CEDIS, viene del servidor) El aviso de vida no se registró por la hora adelantada de la PC. | Corregir la hora de Windows. |
+| `AVISO_INVENTARIO_DESCONOCIDO` / `AVISO_VIDA_DESCONOCIDO` | El servidor mandó un aviso que esta versión no conoce. | Avisar con la línea. |
+| `COSTOS_DEGRADADOS` | (1.1.0) El servidor rechazó los costos y ya no los anuncia (se regresó a una versión anterior): se reenvió el paquete sin costos. | Nada; avisar si sale seguido. |
+| `COSTOS_RECHAZADOS` | (1.1.0) El servidor rechazó los costos pero todavía los anuncia (por ejemplo, a mitad de una publicación). Se reintenta en la siguiente corrida; mientras tanto no salen ventas nuevas. | Si sale más de una hora seguida, avisar con la línea. |
 | `CLIENTE_OMITIDO cli_id=… codigo=…` | Igual, con un cliente (por ejemplo, un nombre de más de 250 letras). | Revisar ese cliente en SICAR. |
 | `FALLO ...` | Algo que no es un dato raro (configuración, MySQL, servidor). La corrida termina sin avanzar. | Avisar con la línea completa. |
 | `FALLO MYSQL_ACCESO_DENEGADO` / `MYSQL_NO_DISPONIBLE` | Contraseña de MySQL o MySQL apagado. | Revisar `config.json` y que SICAR esté abierto. |
@@ -416,3 +460,46 @@ sistema revisa, corrige y le quita el alto (campo `detenido` en `estado.json`).
 - Nunca lee las huellas, muestras ni fotos de los clientes.
 - La contraseña y la llave nunca aparecen en el registro.
 - Pendiente cuando haya root: crear un usuario de solo lectura y cerrar MySQL a esta misma PC.
+
+## 7. Actualizar a 1.1.0 (manual para la tienda)
+
+La versión 1.1.0 manda costos para el Tablero del Negocio, hace la vuelta diaria en la primera corrida del día y manda
+los artículos nuevos en cada corrida. **No cambia `config.json` ni hay que borrar `estado.json`**: los dos se quedan
+como están. Hacerlo de día, con tiempo para terminar las revisiones **antes de las 17:45** (la PC se apaga a las 18:00).
+Si no alcanza, se deja para el día siguiente.
+
+Antes de empezar: que quien mantiene CORPUNISOUND confirme que el servidor ya está publicado con costos, y tener a la
+mano la carpeta del paquete 1.1.0 y una copia de la carpeta 1.0.0 actual (para regresar).
+
+1. **Pausar la tarea:** `schtasks /Change /TN "Unisound SICAR" /DISABLE`. Esperar a que termine la corrida en curso:
+   que no exista el archivo `C:\UnisoundSICAR\estado.json.lock` (si existe, esperar unos minutos; **no** borrarlo ni
+   cerrar el proceso a la mitad).
+2. **Respaldar** `C:\UnisoundSICAR\config.json` y `C:\UnisoundSICAR\estado.json` en una carpeta aparte de esa misma
+   PC (por ejemplo `C:\UnisoundSICAR\respaldo-1.0.0\`), con el mismo acceso restringido. Nunca por WhatsApp ni a la
+   nube, y nunca copiarlos a otra tienda.
+3. **Renombrar** la carpeta actual `C:\UnisoundSICAR\agente-sicar` a `C:\UnisoundSICAR\agente-sicar-1.0.0` y copiar
+   la carpeta del paquete 1.1.0 (con su `node_modules`) como `C:\UnisoundSICAR\agente-sicar`. `config.json` y
+   `estado.json` están **afuera** de esa carpeta: no se tocan.
+4. **Revisar costos** (rápido, unos segundos, no manda nada ni mueve el estado):
+   ```
+   C:\UnisoundSICAR\agente-sicar\correr.cmd --verificar-costos
+   ```
+   - `Columnas de costo: disponibles` y `Columnas de impuesto: disponibles`: bien.
+   - `FALTAN [...]`: el agente funciona igual, pero esa tienda quedará sin costo o con «IVA por confirmar». Avisar con
+     el texto.
+   - `Muestra`: cuántos de 20 artículos con existencia tienen costo promedio, solo última compra, sin costo, y cuántos
+     tienen impuesto vigente. **No muestra importes.**
+   - `IVA confirmado`: esta revisión **no** prueba que el costo venga sin IVA; eso se comprobó en Innotec. En una tienda
+     nueva, comparar 2 o 3 artículos contra su última compra en SICAR (precio sin impuesto).
+5. **Una corrida a mano:** `C:\UnisoundSICAR\agente-sicar\correr.cmd` y revisar el final de
+   `C:\UnisoundSICAR\agente-sicar.log`: debe haber `LOTE_CONFIRMADO`, `COSTOS_ACTIVOS` y, en la primera corrida del
+   día, `VUELTA_COMPLETA_MANDADA`. Si dice `RELOJ_TIENDA_ADELANTADO`, corregir la hora de Windows.
+6. **Reanudar la tarea:** `schtasks /Change /TN "Unisound SICAR" /ENABLE` y revisar el registro tras dos corridas.
+   No usar `--historico-ahora` ni borrar `estado.json` para «forzar» nada.
+
+**Regresar a 1.0.0** (si algo sale mal): pausar la tarea como en el paso 1, renombrar `agente-sicar` a
+`agente-sicar-1.1.0` y `agente-sicar-1.0.0` de vuelta a `agente-sicar`, y reanudar. **No hace falta restaurar
+`estado.json`**: 1.0.0 lo lee tal cual (ignora lo que agregó 1.1.0) y no se pierde ninguna venta. Solo si el
+**servidor** también se regresó a su versión anterior, correr antes una vez 1.1.0 a mano (paso 5): si tenía un paquete
+con costos pendiente, 1.1.0 lo reenvía sin costos; 1.0.0 no sabe hacerlo y se detendría con `HTTP_400`. Restaurar el
+`estado.json` respaldado solo si quien mantiene el sistema lo pide: regresar el estado reenvía paquetes ya aceptados.
