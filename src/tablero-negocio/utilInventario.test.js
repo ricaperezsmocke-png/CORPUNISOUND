@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import {
   pesosDeCentavos, piezasDeDiezmilesimas, presentarFilaInventario, presentarTotalInventario, presentarComparacion,
   presentarDepartamentos, prepararSerieInventario, filasCSVInventario, caducarResumen, INTERVALO_REFRESCO_MS,
+  globoDelDia,
 } from "./utilInventario.js";
 import { descargarCSV } from "../reportes/exportarCSV.js";
 
@@ -396,4 +397,31 @@ test("caducidad local: una tienda valuada sin ninguna fecha confirmada se trata 
 
 test("la pantalla vuelve a consultar cada 10 minutos", () => {
   assert.equal(INTERVALO_REFRESCO_MS, 10 * 60 * 1000);
+});
+
+// Historial (revisión 2026-12-09): el globo de un día con TODAS las líneas pendientes también enseña fecha y parcial.
+test("globo del historial: un día con todas las líneas en null muestra fecha y parcial, sin dibujar ceros", () => {
+  const s = prepararSerieInventario(HISTORIAL);
+  const lineas = s.lineas.map((l) => ({ ...l, color: "#000" }));
+  const dia = s.datos[2]; // total y Ocosingo pendientes, CEDIS sin foto: todas las series null
+  assert.deepEqual([dia.total, dia.t1, dia.t6], [null, null, null], "ninguna línea se dibuja ese día");
+  // Así llega con filterNull={false}: una entrada por línea, todas con value null.
+  const payload = lineas.map((l) => ({ dataKey: l.clave, value: null, payload: dia }));
+  const g = globoDelDia({ payload, label: dia.etiqueta, activeIndex: 2, datos: s.datos, lineas });
+  assert.equal(g.titulo, dia.etiqueta);
+  assert.deepEqual(g.renglones.map((r) => [r.clave, r.texto]), [
+    ["total", "Pendiente (parcial $900.00) · 1 de 2 tiendas con foto"], ["t1", "Pendiente (parcial $900.00)"], ["t6", "Sin foto ese día"]]);
+  // Aunque la librería mande el payload vacío, el día se encuentra por su índice o su etiqueta.
+  assert.deepEqual(globoDelDia({ payload: [], label: dia.etiqueta, activeIndex: 2, datos: s.datos, lineas }), g);
+  assert.deepEqual(globoDelDia({ payload: [], label: dia.etiqueta, activeIndex: undefined, datos: s.datos, lineas }), g);
+  assert.equal(globoDelDia({ payload: [], label: "no existe", datos: s.datos, lineas }), null);
+  // Solo las líneas visibles van al globo.
+  assert.deepEqual(globoDelDia({ payload, label: dia.etiqueta, activeIndex: 2, datos: s.datos, lineas: lineas.slice(1, 2) })
+    .renglones.map((r) => r.clave), ["t1"]);
+});
+
+test("el globo del historial no filtra los días sin valor", () => {
+  const fuente = readFileSync(new URL("./HistorialInventario.jsx", import.meta.url), "utf8");
+  assert.match(fuente, /<Tooltip[^>]*filterNull=\{false\}/);
+  assert.match(fuente, /globoDelDia\(/);
 });

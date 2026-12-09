@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { prepararSerieInventario } from "./utilInventario";
+import { globoDelDia, prepararSerieInventario } from "./utilInventario";
 
 /**
  * Historial diario del inventario a costo con IVA. Solo se dibuja el valor DEFINITIVO de cada día:
@@ -12,16 +12,18 @@ const COLORES = ["#0f172a", "#1a7fe8", "#059669", "#d97706", "#7c3aed", "#db2777
 const leyendaCls = "inline-flex items-center gap-1.5 rounded-full border px-3 min-h-[36px] text-xs";
 const formatoEje = new Intl.NumberFormat("es-MX", { notation: "compact", maximumFractionDigits: 1 });
 
-function Globo({ active, payload, label, lineas }) {
-  if (!active || !payload || !payload.length) return null;
-  const fila = payload[0].payload;
+// Con filterNull={false} el globo aparece también en un día con todas las líneas pendientes (todas null).
+function Globo({ active, payload, label, activeIndex, datos, lineas }) {
+  if (!active) return null;
+  const globo = globoDelDia({ payload, label, activeIndex, datos, lineas });
+  if (!globo) return null;
   return (
     <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs shadow max-w-[260px]">
-      <div className="font-medium mb-1">{label}</div>
-      {lineas.map((l) => (
-        <div key={l.clave} className="flex gap-1.5">
-          <span className="inline-block w-2 h-2 rounded-full mt-1 shrink-0" style={{ background: l.color }} />
-          <span className="break-words"><b>{l.nombre}:</b> {fila.info[l.clave]?.texto}</span>
+      <div className="font-medium mb-1">{globo.titulo}</div>
+      {globo.renglones.map((r) => (
+        <div key={r.clave} className="flex gap-1.5">
+          <span className="inline-block w-2 h-2 rounded-full mt-1 shrink-0" style={{ background: r.color }} />
+          <span className="break-words"><b>{r.nombre}:</b> {r.texto}</span>
         </div>
       ))}
     </div>
@@ -67,7 +69,7 @@ export default function HistorialInventario({ historial }) {
             <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
             <XAxis dataKey="etiqueta" tick={{ fontSize: 10 }} minTickGap={16} />
             <YAxis tick={{ fontSize: 10 }} width={48} tickFormatter={(v) => `$${formatoEje.format(v)}`} />
-            <Tooltip content={<Globo lineas={visibles} />} />
+            <Tooltip filterNull={false} content={<Globo lineas={visibles} datos={serie.datos} />} />
             {visibles.map((l) => (
               <Line key={l.clave} type="linear" dataKey={l.clave} name={l.nombre} stroke={l.color}
                 strokeWidth={l.clave === "total" ? 2.5 : 1.5} dot={{ r: 2 }} connectNulls={false} isAnimationActive={false} />

@@ -357,3 +357,20 @@ export function caducarResumen(resumen, ahora) {
   return { ...resumen, tiendas,
     total: { ...total, total_centavos: null, completo: false, pendientes, comparacion: INCOMPLETO } };
 }
+
+/**
+ * Contenido del globo del historial para el día bajo el dedo. Funciona aunque TODAS las líneas de ese día sean null
+ * (todo pendiente o sin foto): el día se busca en la fila del payload, por su índice o por su etiqueta. Nunca inventa
+ * valores: cada renglón es el texto ya preparado por prepararSerieInventario. null = no hay día que mostrar.
+ */
+export function globoDelDia({ payload, label, activeIndex, datos, lineas }) {
+  const filas = Array.isArray(datos) ? datos : [];
+  // Recharts puede mandar el índice como número o como texto ("2").
+  const indice = /^\d+$/.test(String(activeIndex)) ? Number(activeIndex) : -1;
+  let fila = (Array.isArray(payload) ? payload.find((p) => p && p.payload && p.payload.info) : null)?.payload || null;
+  if (!fila && indice >= 0 && filas[indice] && filas[indice].etiqueta === label) fila = filas[indice];
+  if (!fila) fila = filas.find((d) => d.etiqueta === label) || null;
+  if (!fila) return null;
+  return { titulo: fila.etiqueta, renglones: (lineas || []).map((l) => ({ clave: l.clave, nombre: l.nombre, color: l.color,
+    texto: fila.info?.[l.clave]?.texto || "Sin dato" })) };
+}
