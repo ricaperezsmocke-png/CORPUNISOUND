@@ -117,7 +117,13 @@ function vueltaDe(agente) {
   const recibido = agente?.recorrido_recibido_en ?? null;
   if (!iniciado || !recibido || !Number.isFinite(Date.parse(iniciado)) || !Number.isFinite(Date.parse(recibido))) return null;
   if (!Number.isSafeInteger(agente.recorrido_articulos) || agente.recorrido_articulos < 0) return null;
-  return { iniciado, desde: momento(iniciado, recibido), articulos: agente.recorrido_articulos };
+  // Bajas legítimas dentro de la vuelta: el artículo llegó con existencia en ella (previo >= inicio) y después se dio de baja.
+  // Una baja de algo que no llegó en la vuelta, o que nunca existió, no rellena el conteo.
+  const inicio = Date.parse(iniciado);
+  const enVuelta = x => !!x && Number.isFinite(Date.parse(x)) && Date.parse(x) >= inicio;
+  const bajas = (Array.isArray(agente.bajas) ? agente.bajas : [])
+    .filter(b => enVuelta(b?.previo_capturado_en) && enVuelta(b?.capturado_en)).length;
+  return { iniciado, desde: momento(iniciado, recibido), articulos: agente.recorrido_articulos, bajas };
 }
 
 function resumirTienda(sucursal, filas, agente, ahora, criterio) {
@@ -177,7 +183,7 @@ function resumirTienda(sucursal, filas, agente, ahora, criterio) {
   const vieja = c.sinConfirmar > 0 || (capturadoDesde !== null && Date.parse(capturadoDesde) < limite)
     || (costoDesde !== null && Date.parse(costoDesde) < limite) || (vuelta !== null && Date.parse(vuelta.desde) < limite);
   // Sin vuelta declarada, o con menos artículos guardados de los que el agente dice haber mandado en ella.
-  const recorridoIncompleto = vuelta === null || c.enVuelta < vuelta.articulos;
+  const recorridoIncompleto = vuelta === null || c.enVuelta + vuelta.bajas < vuelta.articulos;
   const motivos = [];
   if (recorridoIncompleto) motivos.push('recorrido_incompleto');
   if (c.noRecibido > 0) motivos.push('agente_sin_costos');

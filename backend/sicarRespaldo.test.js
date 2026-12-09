@@ -1251,9 +1251,11 @@ test('inventario: copia de 72 tablas anterior al recorrido completo restaura age
   const vieja = structuredClone(m);
   const { empaquetar } = require('./respaldoCifrado');
   const crypto = require('node:crypto');
-  for (const c of vieja.trozos.filter(x => x.tabla === 'sicar_inventario_agentes')) {
+  // Re-revisión: tampoco trae las columnas de baja de sicar_inventario_confirmaciones.
+  for (const c of vieja.trozos.filter(x => ['sicar_inventario_agentes', 'sicar_inventario_confirmaciones'].includes(x.tabla))) {
     const datos = desempaquetar(await f.drive.descargarArchivoDeDrive(f.DB, c.drive_file_id), LLAVE);
-    datos.filas = datos.filas.map(({ recorrido_iniciado_en, recorrido_articulos, recorrido_recibido_en, ...resto }) => resto);
+    datos.filas = datos.filas.map(({ recorrido_iniciado_en, recorrido_articulos, recorrido_recibido_en, baja, previo_capturado_en,
+      ...resto }) => resto);
     const bytes = empaquetar(datos, LLAVE);
     const { id } = await f.drive.subirArchivoADrive(f.DB, { contenidoBuffer: bytes });
     Object.assign(c, { drive_file_id: id, bytes: bytes.length, hash: crypto.createHash('sha256').update(bytes).digest('hex'),
@@ -1264,5 +1266,8 @@ test('inventario: copia de 72 tablas anterior al recorrido completo restaura age
   const [agente] = filasDe(g, 'sicar_inventario_agentes');
   assert.equal(agente.version, '1.1.0');
   assert.deepEqual([agente.recorrido_iniciado_en, agente.recorrido_articulos, agente.recorrido_recibido_en], [null, null, null]);
+  const confirmaciones = filasDe(g, 'sicar_inventario_confirmaciones');
+  assert.ok(confirmaciones.length > 0);
+  assert.ok(confirmaciones.every(c => c.baja === 0 && c.previo_capturado_en === null), 'la copia vieja no tenía bajas guardadas');
   assert.deepEqual(g.sqlite.pragma('foreign_key_check'), []);
 });

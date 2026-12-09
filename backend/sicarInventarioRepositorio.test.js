@@ -113,13 +113,27 @@ test('una invalidez explícita retira el importe anterior', t => {
     impuestos: null, capturado_en: '2026-12-04T16:00:00.000Z' }]);
 });
 
-test('la baja borra existencia, costo y confirmación de esa tienda y no toca la otra', t => {
+test('la baja borra existencia y costo de esa tienda, deja constancia de la baja y no toca la otra', t => {
   const { sqlite, repo } = prepararDB(t);
   aplicar(repo, lote('1', [{ art_id: '7', existencia: '2.0000', costo: costo() }]), 1);
   aplicar(repo, lote('1', [{ art_id: '7', existencia: '2.0000', costo: costo() }]), 2);
-  aplicar(repo, lote('2', [{ art_id: '7', existencia: null }]), 1);
+  aplicar(repo, lote('2', [{ art_id: '7', existencia: null }], { captured_at: '2026-12-04T16:00:00.000Z' }), 1);
   assert.deepEqual(costos(sqlite).map(c => c.sucursal_id), [2]);
-  assert.deepEqual(confirmaciones(sqlite).map(c => c.sucursal_id), [2]);
+  assert.equal(sqlite.prepare('SELECT count(*) n FROM sicar_existencias WHERE sucursal_id=1').get().n, 0);
+  // Re-revisión 2026-12-09: la confirmación ya no se borra; queda como baja con la captura previa (evidencia de la vuelta).
+  const bajas = () => sqlite.prepare(`SELECT sucursal_id, art_id, capturado_en, baja, previo_capturado_en
+    FROM sicar_inventario_confirmaciones ORDER BY sucursal_id`).all();
+  assert.deepEqual(bajas(), [
+    { sucursal_id: 1, art_id: '7', capturado_en: '2026-12-04T16:00:00.000Z', baja: 1, previo_capturado_en: '2026-12-04T15:00:00.000Z' },
+    { sucursal_id: 2, art_id: '7', capturado_en: '2026-12-04T15:00:00.000Z', baja: 0, previo_capturado_en: null }]);
+  // Una baja repetida conserva la captura previa real; una baja de algo que nunca existió no deja nada.
+  aplicar(repo, lote('3', [{ art_id: '7', existencia: null }, { art_id: '99', existencia: null }],
+    { captured_at: '2026-12-04T17:00:00.000Z' }), 1);
+  assert.equal(bajas()[0].previo_capturado_en, '2026-12-04T15:00:00.000Z');
+  assert.equal(bajas().length, 2);
+  // Re-alta: vuelve a ser confirmación normal.
+  aplicar(repo, lote('4', [{ art_id: '7', existencia: '1.0000' }], { captured_at: '2026-12-04T18:00:00.000Z' }), 1);
+  assert.deepEqual(bajas()[0], { sucursal_id: 1, art_id: '7', capturado_en: '2026-12-04T18:00:00.000Z', baja: 0, previo_capturado_en: null });
 });
 
 test('la versión del agente se registra y un lote sin versión no la borra', t => {

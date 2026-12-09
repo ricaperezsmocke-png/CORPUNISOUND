@@ -18,6 +18,7 @@ const ESQUEMA_INVENTARIO = `
   );
   CREATE TABLE IF NOT EXISTS sicar_inventario_confirmaciones (
     sucursal_id INTEGER NOT NULL, art_id TEXT NOT NULL, capturado_en TEXT, recibido_en TEXT NOT NULL,
+    baja INTEGER NOT NULL DEFAULT 0 CHECK (baja IN (0, 1)), previo_capturado_en TEXT,
     PRIMARY KEY (sucursal_id, art_id),
     FOREIGN KEY (sucursal_id) REFERENCES sicar_tiendas(sucursal_id)
   );
@@ -54,6 +55,9 @@ const TABLAS_INVENTARIO = Object.freeze(['sicar_inventario_costos', 'sicar_inven
 // igual en una base nueva que en una vieja, para que el respaldo copie las columnas en el mismo orden.
 const COLUMNAS_RECORRIDO = Object.freeze([['recorrido_iniciado_en', 'TEXT'], ['recorrido_articulos', 'INTEGER'],
   ['recorrido_recibido_en', 'TEXT']]);
+// Constancia de bajas (re-revisión 2026-12-09): la confirmación de un artículo dado de baja se conserva marcada, con la
+// captura de la última vez que llegó con existencia. Así una baja legítima no rompe el conteo de la vuelta completa.
+const COLUMNAS_BAJA = Object.freeze([['baja', 'INTEGER NOT NULL DEFAULT 0 CHECK (baja IN (0, 1))'], ['previo_capturado_en', 'TEXT']]);
 
 /**
  * Una vuelta solo reemplaza a la guardada si EMPIEZA DESPUÉS (re-revisión 2026-12-09). Su antigüedad queda anclada a la
@@ -69,6 +73,10 @@ function migrarInventario(sqlite) {
   const existentes = sqlite.pragma('table_info(sicar_inventario_agentes)').map(c => c.name);
   for (const [columna, tipo] of COLUMNAS_RECORRIDO) {
     if (!existentes.includes(columna)) sqlite.exec(`ALTER TABLE sicar_inventario_agentes ADD COLUMN ${columna} ${tipo}`);
+  }
+  const deConfirmaciones = sqlite.pragma('table_info(sicar_inventario_confirmaciones)').map(c => c.name);
+  for (const [columna, tipo] of COLUMNAS_BAJA) {
+    if (!deConfirmaciones.includes(columna)) sqlite.exec(`ALTER TABLE sicar_inventario_confirmaciones ADD COLUMN ${columna} ${tipo}`);
   }
 }
 
@@ -91,9 +99,14 @@ function crearRepositorioInventario(sqlite) {
         recibido_en=excluded.recibido_en`),
     confirmar: sqlite.prepare(`INSERT INTO sicar_inventario_confirmaciones (sucursal_id, art_id, capturado_en, recibido_en)
       VALUES (?, ?, ?, ?) ON CONFLICT(sucursal_id, art_id) DO UPDATE SET capturado_en=excluded.capturado_en,
-        recibido_en=excluded.recibido_en`),
+        recibido_en=excluded.recibido_en, baja=0, previo_capturado_en=NULL`),
     borrarCosto: sqlite.prepare('DELETE FROM sicar_inventario_costos WHERE sucursal_id=? AND art_id=?'),
-    borrarConfirmacion: sqlite.prepare('DELETE FROM sicar_inventario_confirmaciones WHERE sucursal_id=? AND art_id=?'),
+    // Una baja repetida conserva la captura previa real (la de la última vez con existencia), no la de la baja anterior.
+    marcarBaja: sqlite.prepare(`UPDATE sicar_inventario_confirmaciones
+      SET previo_capturado_en = CASE WHEN baja = 1 THEN previo_capturado_en ELSE capturado_en END, baja = 1,
+        capturado_en = ?, recibido_en = ? WHERE sucursal_id = ? AND art_id = ?`),
+    bajas: sqlite.prepare(`SELECT sucursal_id, capturado_en, previo_capturado_en FROM sicar_inventario_confirmaciones
+      WHERE baja = 1 AND previo_capturado_en IS NOT NULL`),
     agente: sqlite.prepare(`INSERT INTO sicar_inventario_agentes (sucursal_id, version, version_recibida_en, costos_recibidos_en,
         recorrido_iniciado_en, recorrido_articulos, recorrido_recibido_en)
       VALUES (@sucursal_id, @version, @version_recibida_en, @costos_recibidos_en,
@@ -109,7 +122,8 @@ function crearRepositorioInventario(sqlite) {
         a.clave, a.descripcion, a.departamento, (a.art_id IS NOT NULL) AS en_catalogo,
         c.estado AS costo_estado, c.pre_compra_prom, c.precio_compra, c.impuestos,
         c.capturado_en AS costo_capturado_en, c.recibido_en AS costo_recibido_en,
-        f.capturado_en AS confirmado_capturado_en, f.recibido_en AS confirmado_recibido_en
+        CASE WHEN f.baja = 0 THEN f.capturado_en END AS confirmado_capturado_en,
+        CASE WHEN f.baja = 0 THEN f.recibido_en END AS confirmado_recibido_en
       FROM sicar_existencias e
       LEFT JOIN sicar_articulos a ON a.sucursal_id = e.sucursal_id AND a.art_id = e.art_id
       LEFT JOIN sicar_inventario_costos c ON c.sucursal_id = e.sucursal_id AND c.art_id = e.art_id
@@ -162,9 +176,10 @@ function crearRepositorioInventario(sqlite) {
   function confirmarExistencia({ sucursalId, artId, capturadoEn, recibidoEn }) {
     s.confirmar.run(sucursalId, artId, capturadoEn ?? null, recibidoEn);
   }
-  function darDeBaja({ sucursalId, artId }) {
+  function darDeBaja({ sucursalId, artId, capturadoEn, recibidoEn }) {
     s.borrarCosto.run(sucursalId, artId);
-    s.borrarConfirmacion.run(sucursalId, artId);
+    // Sin confirmación previa (nunca llegó con existencia) no queda constancia: no hay nada que la vuelta haya mandado.
+    s.marcarBaja.run(capturadoEn ?? null, recibidoEn, sucursalId, artId);
   }
 
   // Se llama DENTRO de la transacción del lote, después de escribir sicar_existencias.
@@ -172,7 +187,7 @@ function crearRepositorioInventario(sqlite) {
     const capturadoEn = lote.captured_at ?? null;
     let conCosto = false;
     for (const e of lote.existencias || []) {
-      if (e.existencia === null) { darDeBaja({ sucursalId, artId: e.art_id }); continue; }
+      if (e.existencia === null) { darDeBaja({ sucursalId, artId: e.art_id, capturadoEn, recibidoEn }); continue; }
       confirmarExistencia({ sucursalId, artId: e.art_id, capturadoEn, recibidoEn });
       // Sin campo costo = agente anterior: el costo guardado conserva su procedencia y su fecha.
       if (Object.hasOwn(e, 'costo')) { guardarCosto({ sucursalId, articulo: e, capturadoEn, recibidoEn }); conCosto = true; }
@@ -193,7 +208,15 @@ function crearRepositorioInventario(sqlite) {
       ...f, en_catalogo: f.en_catalogo === 1, impuestos: f.impuestos === null ? null : JSON.parse(f.impuestos),
     }));
   }
-  const leerAgentes = () => s.agentes.all();
+  // Cada agente lleva sus bajas con constancia; tableroInventario decide cuáles caen dentro de la vuelta.
+  function leerAgentes() {
+    const bajas = new Map();
+    for (const b of s.bajas.all()) {
+      if (!bajas.has(b.sucursal_id)) bajas.set(b.sucursal_id, []);
+      bajas.get(b.sucursal_id).push({ capturado_en: b.capturado_en, previo_capturado_en: b.previo_capturado_en });
+    }
+    return s.agentes.all().map(a => ({ ...a, bajas: bajas.get(a.sucursal_id) || [] }));
+  }
   const json = (valor, vacio) => (valor === null || valor === undefined ? vacio : JSON.parse(valor));
   const fotoLeida = f => ({ ...f, motivos: json(f.motivos, []), departamentos: json(f.departamentos, []) });
 

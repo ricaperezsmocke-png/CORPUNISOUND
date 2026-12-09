@@ -405,6 +405,11 @@ async function prepararRestauracionSicar(repo, drive, manifiesto) {
               if (!Object.hasOwn(fila, campo)) fila[campo] = null;
             }
           }
+          // Copia anterior a la constancia de bajas (re-revisión 2026-12-09): ninguna confirmación era baja.
+          if (c.tabla === 'sicar_inventario_confirmaciones' && fila && !Object.hasOwn(fila, 'baja')) {
+            fila.baja = 0;
+            if (!Object.hasOwn(fila, 'previo_capturado_en')) fila.previo_capturado_en = null;
+          }
           if (c.tabla === 'sicar_detalles' && fila && !Object.hasOwn(fila, 'renglon')) {
             // El snapshot antiguo conserva el orden de rowid, incluso entre trozos.
             const identidad = JSON.stringify([fila.sucursal_id, fila.ven_id]);

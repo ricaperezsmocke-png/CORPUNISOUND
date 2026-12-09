@@ -300,3 +300,37 @@ test('recorrido: un marcador con inicio anterior al guardado se ignora; uno post
   assert.deepEqual(agenteUno(sqlite), { recorrido_iniciado_en: '2026-12-04T16:05:00.000Z', recorrido_articulos: 2,
     recorrido_recibido_en: '2026-12-04T16:00:00.000Z' });
 });
+
+// Re-revisión 2026-12-09, hallazgo 2: una baja legítima después de la vuelta no la invalida,
+// pero una baja de algo que no llegó en la vuelta no rellena el conteo.
+test('recorrido: una baja legítima de un artículo de la vuelta la deja completa y no suma inventario', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-04T15:00:00.000Z') });
+  const { repo } = prepararDB(t);
+  vuelta(repo, 1, '1', [existencia('7', '1.0000'), existencia('8', '2.0000')], '2026-12-04T15:00:00.000Z',
+    { iniciado_en: '2026-12-04T14:59:00.000Z', articulos: 2 });
+  assert.deepEqual([estadoOco(repo, '2026-12-04T15:05:00.000Z').estado, estadoOco(repo, '2026-12-04T15:05:00.000Z').total_centavos],
+    ['valuado', '34800']);
+  t.mock.timers.tick(3600 * 1000);
+  vuelta(repo, 1, '2', [{ art_id: '8', existencia: null }], '2026-12-04T16:00:00.000Z');
+  vuelta(repo, 1, '3', [{ art_id: '8', existencia: null }], '2026-12-04T16:01:00.000Z'); // baja repetida
+  let oco = estadoOco(repo, '2026-12-04T16:05:00.000Z');
+  assert.deepEqual([oco.estado, oco.total_centavos, oco.articulos_positivos], ['valuado', '11600', 1]);
+  // Vuelve a darse de alta: cuenta una sola vez.
+  vuelta(repo, 1, '4', [existencia('8', '1.0000')], '2026-12-04T16:10:00.000Z');
+  oco = estadoOco(repo, '2026-12-04T16:15:00.000Z');
+  assert.deepEqual([oco.estado, oco.total_centavos], ['valuado', '23200']);
+});
+
+test('recorrido: la baja de un artículo que no llegó en la vuelta, o que nunca existió, no rellena el conteo', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-04T15:00:00.000Z') });
+  const { repo } = prepararDB(t);
+  vuelta(repo, 1, '1', [existencia('9', '1.0000')], '2026-12-04T13:00:00.000Z'); // antes de la vuelta
+  // La vuelta dice haber mandado 2, pero solo llegó el 7: una página se perdió.
+  vuelta(repo, 1, '2', [existencia('7', '1.0000')], '2026-12-04T15:00:00.000Z', { iniciado_en: '2026-12-04T14:00:00.000Z', articulos: 2 });
+  const incompleta = () => estadoOco(repo, '2026-12-04T16:05:00.000Z');
+  assert.ok(incompleta().motivos.includes('recorrido_incompleto'));
+  vuelta(repo, 1, '3', [{ art_id: '9', existencia: null }, { art_id: '10', existencia: null }], '2026-12-04T16:00:00.000Z');
+  assert.equal(incompleta().estado, 'pendiente');
+  assert.ok(incompleta().motivos.includes('recorrido_incompleto'), 'bajas ajenas a la vuelta no cuentan');
+  assert.equal(incompleta().total_centavos, null);
+});
