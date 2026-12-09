@@ -305,3 +305,31 @@ test("el código no convierte nulos en cero", () => {
   assert.doesNotMatch(fuente, /\?\?\s*0(?![.\d])/);
   assert.doesNotMatch(fuente, /Number\(null\)/);
 });
+
+// Recorrido completo (revisión 2026-12-09): el servidor no da total si el agente no ha terminado su vuelta completa.
+test("recorrido incompleto: aviso claro para el dueño y el parcial lo dice", () => {
+  const p = presentarFilaInventario(pendiente({ motivos: ["recorrido_incompleto"], subtotal_centavos: "500000" }), AHORA);
+  const aviso = p.avisos.find((a) => a.startsWith("El agente de esta tienda todavía no termina de mandar el inventario completo"));
+  assert.ok(aviso, p.avisos.join(" | "));
+  assert.match(aviso, /el total aparece cuando termine/);
+  assert.equal(p.importe.tipo, "pendiente");
+  assert.equal(p.importe.texto, "Parcial: $5,000.00");
+  assert.match(p.importe.detalle, /faltan la vuelta completa del agente \(inventario completo\)/);
+  assert.doesNotMatch(p.importe.detalle, /falta confirmar datos/);
+});
+
+test("artículos que no llegaron en la última vuelta completa se nombran así, no como «sin fecha de captura»", () => {
+  const fila = pendiente({ motivos: ["sin_confirmar", "vieja"],
+    frescura: { ...tienda().frescura, sin_confirmar: 3, fuera_del_recorrido: 2, vieja: true, recorrido_desde: RECIENTE } });
+  const texto = presentarFilaInventario(fila, AHORA).frescura.texto;
+  assert.match(texto, /2 artículos no llegaron en la última vuelta completa del agente/);
+  assert.match(texto, /1 artículo sin fecha de captura/);
+  const solo = pendiente({ motivos: ["sin_confirmar", "vieja"],
+    frescura: { ...tienda().frescura, sin_confirmar: 1, fuera_del_recorrido: 1, vieja: true, recorrido_desde: RECIENTE } });
+  assert.doesNotMatch(presentarFilaInventario(solo, AHORA).frescura.texto, /sin fecha de captura/);
+});
+
+test("la vuelta completa vieja cuenta como el dato más antiguo de la frescura", () => {
+  const fila = pendiente({ motivos: ["vieja"], frescura: { ...tienda().frescura, recorrido_desde: VIEJA, vieja: true } });
+  assert.equal(presentarFilaInventario(fila, AHORA).frescura.texto, "Sin confirmar desde 01/12/2026 10:30");
+});

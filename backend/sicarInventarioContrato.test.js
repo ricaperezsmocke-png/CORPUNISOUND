@@ -119,3 +119,47 @@ test('los validadores sueltos aceptan lo bien formado y fallan cerrando', () => 
   assert.throws(() => validarCostoInventario(undefined), e => e.status === 422);
   assert.throws(() => validarImpuestoOriginal({ ...IVA, tasa: '16%' }), e => e.status === 422);
 });
+
+// Recorrido completo (hallazgo de revisión 2026-12-09): el último lote de una vuelta completa de existencias lo declara.
+// Sin ese marcador el servidor nunca supone que llegó todo el inventario de la tienda.
+const recorrido = (extra = {}) => ({ version: '1.1.0', recorrido_completo: { iniciado_en: '2026-12-04T14:00:00.000Z', articulos: 2,
+  ...extra } });
+
+test('recorrido completo: el marcador bien formado se acepta tal cual en el último lote de la vuelta', () => {
+  const entrada = lote([{ art_id: '8', existencia: '1.0000', costo: costo() }], { inventario_agente: recorrido() });
+  const copia = structuredClone(entrada);
+  assert.deepEqual(validarLoteSicar(entrada), copia);
+  // Una vuelta cuyo total es múltiplo exacto de la página cierra con un lote sin renglones.
+  assert.doesNotThrow(() => validarLoteSicar(lote([], { inventario_agente: recorrido({ articulos: 0 }) })));
+  // Inicio igual al captured_at (vuelta instantánea) y con zona horaria explícita.
+  assert.doesNotThrow(() => validarLoteSicar(lote([], { inventario_agente: recorrido({ iniciado_en: '2026-12-04T15:00:00.000Z' }) })));
+  assert.doesNotThrow(() => validarLoteSicar(lote([], { inventario_agente: recorrido({ iniciado_en: '2026-12-04T08:00:00-06:00' }) })));
+});
+
+test('recorrido completo: fechas, conteo y propiedades se validan cerrando y el lote no se toca', () => {
+  for (const iniciado_en of ['2026-12-04', '2026-12-04T14:00:00', 'ayer', '', null, 1733320800000, '2026-02-30T10:00:00.000Z']) {
+    rechaza(lote([], { inventario_agente: recorrido({ iniciado_en }) }), 422);
+  }
+  // Inicio posterior al captured_at del lote que lo cierra: imposible.
+  rechaza(lote([], { inventario_agente: recorrido({ iniciado_en: '2026-12-04T15:00:01.000Z' }) }), 422, 'RECORRIDO_INVALIDO');
+  // Una "vuelta" de más de 24 h no es una vuelta: es un rejunte de lotes viejos.
+  rechaza(lote([], { inventario_agente: recorrido({ iniciado_en: '2026-12-03T14:59:59.000Z' }) }), 422, 'RECORRIDO_INVALIDO');
+  for (const articulos of [-1, 1.5, '2', null, Number.MAX_SAFE_INTEGER, 10000001, NaN]) {
+    rechaza(lote([], { inventario_agente: recorrido({ articulos }) }), 422);
+  }
+  rechaza(lote([], { inventario_agente: recorrido({ sucursal_id: 2 }) }), 400, 'PROPIEDAD_NO_DECLARADA');
+  rechaza(lote([], { inventario_agente: { version: '1.1.0', recorrido_completo: null } }), 422);
+  rechaza(lote([], { inventario_agente: { version: '1.1.0', recorrido_completo: [] } }), 422);
+  rechaza(lote([], { inventario_agente: { version: '1.1.0', recorrido_completo: { articulos: 2 } } }), 422);
+  rechaza(lote([], { inventario_agente: { version: '1.1.0', recorrido_completo: { iniciado_en: '2026-12-04T14:00:00.000Z' } } }), 422);
+  // Sin versión de agente no hay contrato nuevo; sin colección de existencias el marcador no cierra ninguna vuelta.
+  rechaza(lote([], { inventario_agente: { recorrido_completo: recorrido().recorrido_completo } }), 422);
+  const sinExistencias = lote([], { inventario_agente: recorrido() });
+  delete sinExistencias.existencias;
+  rechaza(sinExistencias, 422, 'RECORRIDO_INVALIDO');
+});
+
+test('recorrido completo: el lote viejo del agente 1.0.0, sin marcador, se sigue aceptando igual', () => {
+  const entrada = lote([{ art_id: '7', existencia: '2.0000' }], { inventario_agente: { version: '1.0.0' } });
+  assert.deepEqual(validarLoteSicar(entrada), structuredClone(entrada));
+});

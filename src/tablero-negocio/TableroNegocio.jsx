@@ -142,7 +142,8 @@ export default function TableroNegocio() {
         {resumen && (resumen.tiendas || []).length > 0 && <InventarioTiendas resumen={resumen} />}
         <p className="text-[11px] text-slate-400">
           El total del negocio solo aparece cuando todas las tiendas y CEDIS tienen cada artículo con costo, IVA confirmado y datos de
-          las últimas 36 horas. Mientras falte algo verás «Total pendiente» y un parcial con lo que sí se conoce. Los artículos sin
+          las últimas 36 horas, y el agente de cada una terminó de mandar su inventario completo. Mientras falte algo verás
+          «Total pendiente» y un parcial con lo que sí se conoce. Los artículos sin
           costo (incluido costo $0 en SICAR) no suman. MercadoLibre no suma: su mercancía está en las tiendas.
         </p>
       </section>

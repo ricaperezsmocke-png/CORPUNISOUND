@@ -95,8 +95,10 @@ test('confirmado ya con IVA no se vuelve a gravar; sin IVA aplica solo la tasa v
 
 const SUCURSALES = [{ id: 1, nombre: 'Ocosingo' }, { id: 2, nombre: 'Yajalón' }, { id: 5, nombre: 'MercadoLibre' },
   { id: 6, nombre: 'CEDIS' }];
-const resumir = (filas, extra = {}) => resumirInventario({ sucursales: SUCURSALES, filas,
-  agentes: [{ sucursal_id: 1, version: '1.1.0' }, { sucursal_id: 6, version: '1.1.0' }], ahora: AHORA,
+// Vuelta completa declarada por el agente a las 14:00, una hora antes de la confirmación de las filas de prueba.
+const RECORRIDO = { recorrido_iniciado_en: '2026-12-04T14:00:00.000Z', recorrido_articulos: 1, recorrido_recibido_en: CONFIRMADO };
+const AGENTES = [{ sucursal_id: 1, version: '1.1.0', ...RECORRIDO }, { sucursal_id: 6, version: '1.1.0', ...RECORRIDO }];
+const resumir = (filas, extra = {}) => resumirInventario({ sucursales: SUCURSALES, filas, agentes: AGENTES, ahora: AHORA,
   criterioConfirmado: CRITERIO_SICAR4, ...extra });
 const tienda = (r, id) => r.tiendas.find(t => t.sucursal_id === id);
 
@@ -115,7 +117,7 @@ test('tienda sin agente da null y no 0; CEDIS se incluye una vez y MercadoLibre 
   assert.equal(r.total.subtotal_centavos, '34800');
   assert.deepEqual(r.total.pendientes, [2]);
   const completo = resumirInventario({ sucursales: SUCURSALES.filter(s => s.id !== 2), filas: [fila(), fila({ sucursal_id: 6 })],
-    agentes: [], ahora: AHORA, criterioConfirmado: CRITERIO_SICAR4 });
+    agentes: AGENTES, ahora: AHORA, criterioConfirmado: CRITERIO_SICAR4 });
   assert.equal(completo.total.total_centavos, '23200');
   assert.equal(completo.total.piezas_diezmilesimas, '20000');
 });
@@ -187,4 +189,67 @@ test('la fecha de negocio es la de Chiapas, no la UTC', () => {
   assert.equal(r.fecha, '2026-12-04');
   assert.equal(r.total.total_centavos, null);
   assert.equal(r.total.subtotal_centavos, null, 'sin datos de ninguna tienda no hay subtotal cero');
+});
+
+// Recorrido completo (revisión 2026-12-09): lo que llegó no es todo lo que hay. Sin una vuelta completa declarada
+// por el agente, reciente, y con cada fila confirmada dentro de ella, no hay total definitivo.
+const conRecorrido = (extra = {}) => [{ sucursal_id: 1, version: '1.1.0', ...RECORRIDO, ...extra }];
+
+test('recorrido: sin vuelta completa declarada la tienda queda pendiente aunque cada fila llegada esté al día', () => {
+  for (const agentes of [[], [{ sucursal_id: 1, version: '1.1.0' }], [{ sucursal_id: 1, version: '1.0.0', costos_recibidos_en: CONFIRMADO }]]) {
+    const t = tienda(resumir([fila()], { agentes }), 1);
+    assert.equal(t.estado, 'pendiente', JSON.stringify(agentes));
+    assert.equal(t.total_centavos, null);
+    assert.equal(t.subtotal_centavos, '11600', 'lo conocido se sigue mostrando como parcial');
+    assert.ok(t.motivos.includes('recorrido_incompleto'));
+    assert.equal(t.frescura.recorrido_desde, null);
+  }
+  const ok = tienda(resumir([fila()], { agentes: conRecorrido() }), 1);
+  assert.deepEqual([ok.estado, ok.total_centavos], ['valuado', '11600']);
+  assert.equal(ok.frescura.recorrido_desde, '2026-12-04T14:00:00.000Z');
+  assert.ok(!ok.motivos.includes('recorrido_incompleto'));
+});
+
+test('recorrido: una vuelta de hace más de 36 h deja la tienda vencida aunque las filas sean recientes', () => {
+  const viejo = '2026-12-03T05:59:59.000Z'; // 36 h y 1 s antes de AHORA
+  const t = tienda(resumir([fila({ confirmado_capturado_en: CONFIRMADO })],
+    { agentes: conRecorrido({ recorrido_iniciado_en: viejo, recorrido_recibido_en: '2026-12-03T07:00:00.000Z' }) }), 1);
+  assert.equal(t.estado, 'pendiente');
+  assert.equal(t.total_centavos, null);
+  assert.equal(t.frescura.vieja, true);
+  assert.equal(t.frescura.recorrido_desde, viejo);
+  assert.ok(t.motivos.includes('vieja'));
+});
+
+test('recorrido: una fila confirmada antes de que empezara la última vuelta cuenta como sin confirmar', () => {
+  const antes = '2026-12-04T13:59:59.000Z';
+  const t = tienda(resumir([fila(), fila({ art_id: '8', confirmado_capturado_en: antes, confirmado_recibido_en: antes })],
+    { agentes: conRecorrido() }), 1);
+  assert.equal(t.estado, 'pendiente');
+  assert.equal(t.total_centavos, null);
+  assert.equal(t.frescura.fuera_del_recorrido, 1);
+  assert.equal(t.frescura.sin_confirmar, 1);
+  assert.ok(t.motivos.includes('sin_confirmar'));
+  // Una fila sin existencia que no llegó en la vuelta no cambia el dinero: no bloquea.
+  const cero = tienda(resumir([fila(), fila({ art_id: '8', existencia_diezmilesimas: 0, confirmado_capturado_en: antes })],
+    { agentes: conRecorrido() }), 1);
+  assert.equal(cero.estado, 'valuado');
+});
+
+test('recorrido: si llegaron menos artículos de los que el agente dice haber mandado, la vuelta no está completa', () => {
+  const t = tienda(resumir([fila(), fila({ art_id: '8' })], { agentes: conRecorrido({ recorrido_articulos: 3 }) }), 1);
+  assert.equal(t.estado, 'pendiente');
+  assert.ok(t.motivos.includes('recorrido_incompleto'));
+  assert.equal(t.frescura.recorrido_articulos, 3);
+  const exacto = tienda(resumir([fila(), fila({ art_id: '8' })], { agentes: conRecorrido({ recorrido_articulos: 2 }) }), 1);
+  assert.equal(exacto.estado, 'valuado');
+});
+
+test('recorrido: un reloj de tienda adelantado no rejuvenece la vuelta, pero tampoco descarta sus propias filas', () => {
+  // La PC marca una hora más: la vuelta "empieza" a las 15:00 de su reloj, la fila se captura a las 15:30 de su reloj,
+  // y el servidor recibe todo a las 14:40 reales.
+  const t = tienda(resumir([fila({ confirmado_capturado_en: '2026-12-04T15:30:00.000Z', confirmado_recibido_en: '2026-12-04T14:40:00.000Z' })],
+    { agentes: conRecorrido({ recorrido_iniciado_en: '2026-12-04T15:00:00.000Z', recorrido_recibido_en: '2026-12-04T14:40:00.000Z' }) }), 1);
+  assert.equal(t.estado, 'valuado');
+  assert.equal(t.frescura.recorrido_desde, '2026-12-04T14:40:00.000Z', 'cuenta la recepción, no el reloj de la tienda');
 });

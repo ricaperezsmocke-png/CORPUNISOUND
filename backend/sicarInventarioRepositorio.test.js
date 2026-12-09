@@ -154,3 +154,43 @@ test('leerBaseInventario une catálogo, costo y confirmación por tienda y artí
   assert.equal(a8.costo_estado, null);
   assert.equal(repo.inventario.leerBaseInventario().length, 3);
 });
+
+// Recorrido completo (revisión 2026-12-09): se guarda por tienda la última vuelta completa declarada por el agente.
+const agenteDe = (sqlite, id = 1) => sqlite.prepare(`SELECT version, recorrido_iniciado_en, recorrido_articulos, recorrido_recibido_en
+  FROM sicar_inventario_agentes WHERE sucursal_id=?`).get(id);
+
+test('recorrido completo: se guarda por tienda y un lote sin marcador no lo borra ni lo renueva', t => {
+  const { sqlite, repo } = prepararDB(t);
+  aplicar(repo, lote('1', [{ art_id: '7', existencia: '2.0000', costo: costo() }], { inventario_agente: { version: '1.1.0' } }));
+  assert.equal(agenteDe(sqlite).recorrido_iniciado_en, null, 'sin marcador nunca se atribuye una vuelta completa');
+  aplicar(repo, lote('2', [{ art_id: '8', existencia: '1.0000', costo: costo() }], { captured_at: '2026-12-04T15:10:00.000Z',
+    inventario_agente: { version: '1.1.0', recorrido_completo: { iniciado_en: '2026-12-04T09:00:00-06:00', articulos: 2 } } }));
+  const a = agenteDe(sqlite);
+  assert.equal(a.recorrido_iniciado_en, '2026-12-04T15:00:00.000Z', 'se guarda en UTC');
+  assert.equal(a.recorrido_articulos, 2);
+  assert.ok(a.recorrido_recibido_en);
+  aplicar(repo, lote('3', [{ art_id: '8', existencia: '3.0000' }], { captured_at: '2026-12-04T16:00:00.000Z',
+    inventario_agente: { version: '1.0.0' } }));
+  assert.deepEqual(agenteDe(sqlite), { ...a, version: '1.0.0' });
+  assert.equal(agenteDe(sqlite, 2), undefined, 'la otra tienda no hereda la vuelta');
+  assert.deepEqual(repo.inventario.leerAgentes().map(x => [x.sucursal_id, x.recorrido_iniciado_en, x.recorrido_articulos]),
+    [[1, '2026-12-04T15:00:00.000Z', 2]]);
+});
+
+test('recorrido completo: una base de antes de la revisión gana las columnas sin perder filas, y migrar dos veces no cambia nada', t => {
+  const sqlite = new Database(':memory:');
+  t.after(() => sqlite.close());
+  crearRepositorioSicar(sqlite);
+  // Simula la tabla vieja (4 columnas) con un agente ya registrado.
+  sqlite.exec(`DROP TABLE sicar_inventario_agentes;
+    CREATE TABLE sicar_inventario_agentes (sucursal_id INTEGER PRIMARY KEY NOT NULL, version TEXT, version_recibida_en TEXT,
+      costos_recibidos_en TEXT, FOREIGN KEY (sucursal_id) REFERENCES sicar_tiendas(sucursal_id));`);
+  sqlite.exec("INSERT INTO sicar_tiendas(sucursal_id) VALUES (1) ON CONFLICT DO NOTHING");
+  sqlite.exec("INSERT INTO sicar_inventario_agentes VALUES (1, '1.1.0', '2026-12-04T15:00:00.000Z', '2026-12-04T15:00:00.000Z')");
+  crearRepositorioSicar(sqlite);
+  const esquema = sqlite.prepare("SELECT sql FROM sqlite_master WHERE name='sicar_inventario_agentes'").get().sql;
+  crearRepositorioSicar(sqlite);
+  assert.equal(sqlite.prepare("SELECT sql FROM sqlite_master WHERE name='sicar_inventario_agentes'").get().sql, esquema);
+  assert.deepEqual(agenteDe(sqlite), { version: '1.1.0', recorrido_iniciado_en: null, recorrido_articulos: null,
+    recorrido_recibido_en: null });
+});

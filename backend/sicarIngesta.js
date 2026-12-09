@@ -127,6 +127,24 @@ function validarCostoInventario(c) {
   c.impuestos.forEach(validarImpuestoOriginal);
 }
 
+/**
+ * Marcador de vuelta completa (contrato inventario_costos_v1, revisión 2026-12-09). Va en el ÚLTIMO lote de una vuelta
+ * completa de existencias y afirma: «entre iniciado_en y el captured_at de este lote mandé TODAS las existencias de la
+ * tienda; articulos = cuántas no nulas mandé en la vuelta». Sin él, el servidor nunca da el inventario por completo.
+ */
+const RECORRIDO_MAXIMO_MS = 24 * 3600 * 1000;
+const RECORRIDO_MAXIMO_ARTICULOS = 10000000;
+function validarRecorridoCompleto(body) {
+  const r = body.inventario_agente.recorrido_completo;
+  objeto(r, ['iniciado_en', 'articulos']);
+  fecha(r.iniciado_en);
+  if (!Number.isSafeInteger(r.articulos) || r.articulos < 0 || r.articulos > RECORRIDO_MAXIMO_ARTICULOS) fallar();
+  // Un marcador en un lote sin la colección de existencias no cierra ninguna vuelta.
+  if (!Array.isArray(body.existencias)) fallar('RECORRIDO_INVALIDO');
+  const duracion = Date.parse(body.captured_at) - Date.parse(r.iniciado_en);
+  if (!(duracion >= 0 && duracion <= RECORRIDO_MAXIMO_MS)) fallar('RECORRIDO_INVALIDO');
+}
+
 // Existencia de SICAR para la pantalla Existencias SICAR: art_id y cantidad como texto exacto con cuatro decimales; null = ya no vigente.
 function validarExistencia(e) {
   objeto(e, ['art_id', 'existencia', 'costo']);
@@ -297,8 +315,9 @@ function validarLoteSicar(body, mapping = 'ocosingo-f0-v1') {
     body.proveedores.forEach((p, i) => enReferencia(`proveedores[${i}]`, () => validarProveedor(p)));
   }
   if (body.inventario_agente !== undefined) {
-    objeto(body.inventario_agente, ['version']);
+    objeto(body.inventario_agente, ['version', 'recorrido_completo']);
     if (typeof body.inventario_agente.version !== 'string' || !/^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(body.inventario_agente.version)) fallar();
+    if (Object.hasOwn(body.inventario_agente, 'recorrido_completo')) validarRecorridoCompleto(body);
   }
   if (body.existencias !== undefined) {
     arreglo(body.existencias, 500, 'art_id');

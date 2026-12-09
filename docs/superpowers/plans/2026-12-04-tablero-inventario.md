@@ -361,6 +361,11 @@ node --preserve-symlinks --preserve-symlinks-main --test agente-sicar/contrato.t
 
 **Commit futuro:** `feat: negociar costos y conservar reintentos compatibles`
 
+**Nota de la revisión independiente (2026-12-09) para las tareas 9-11 — contrato que ya acepta el servidor:**
+
+- Costo por existencia, tal cual quedó implementado (no el borrador de «Protocolo opcional»): `costo: { estado, pre_compra_prom, precio_compra, impuestos }`, con `pre_compra_prom` y `precio_compra` como texto decimal SIN IVA o `null`, e `impuestos[]` = filas `{ imp_id, tasa, tras, status, tipo_factor }` de `articuloimpuesto` → `impuesto` (máximo 8), o `null`.
+- **El agente 1.1.0 debe mandar `inventario_agente.recorrido_completo` en el ÚLTIMO lote de la vuelta diaria completa de existencias:** `{ "iniciado_en": "<ISO con zona, cuando empezó la vuelta>", "articulos": <número de existencias NO nulas mandadas en la vuelta, incluidas ceros y negativas> }`. `iniciado_en` no puede ser posterior al `captured_at` de ese lote ni anterior por más de 24 h; propiedades extra → 400 `PROPIEDAD_NO_DECLARADA`; inválido → 422 y el lote entero no se aplica. Ese lote debe traer la llave `existencias` (puede ser `[]` si la vuelta terminó justo en una página llena). Si la vuelta se cortó, hubo artículos omitidos por formato o no terminó, NO se manda el marcador. Sin marcador reciente (36 h) la tienda nunca tiene total definitivo (motivo `recorrido_incompleto`).
+
 ### Tarea 12 — Versión, paquete y manual de actualización
 
 **Archivos:** modificar `agente-sicar/package.json`, `agente-sicar/package-lock.json`, `agente-sicar/LEEME.md`. No cambiar dependencias ni lock de la aplicación principal.

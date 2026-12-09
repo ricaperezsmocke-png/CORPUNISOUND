@@ -23,6 +23,7 @@ const ESQUEMA_INVENTARIO = `
   );
   CREATE TABLE IF NOT EXISTS sicar_inventario_agentes (
     sucursal_id INTEGER PRIMARY KEY NOT NULL, version TEXT, version_recibida_en TEXT, costos_recibidos_en TEXT,
+    recorrido_iniciado_en TEXT, recorrido_articulos INTEGER, recorrido_recibido_en TEXT,
     FOREIGN KEY (sucursal_id) REFERENCES sicar_tiendas(sucursal_id)
   );
   -- Sin llave foránea: una tienda sin agente también tiene foto (sin datos), y no se inventan agentes para cumplir una FK.
@@ -49,8 +50,17 @@ const ESQUEMA_INVENTARIO = `
 const TABLAS_INVENTARIO = Object.freeze(['sicar_inventario_costos', 'sicar_inventario_confirmaciones', 'sicar_inventario_agentes',
   'sicar_inventario_fotos', 'sicar_inventario_cierres']);
 
+// Última vuelta completa de existencias declarada por el agente (revisión 2026-12-09). Aditivas: van al final de la tabla,
+// igual en una base nueva que en una vieja, para que el respaldo copie las columnas en el mismo orden.
+const COLUMNAS_RECORRIDO = Object.freeze([['recorrido_iniciado_en', 'TEXT'], ['recorrido_articulos', 'INTEGER'],
+  ['recorrido_recibido_en', 'TEXT']]);
+
 function migrarInventario(sqlite) {
   sqlite.exec(ESQUEMA_INVENTARIO);
+  const existentes = sqlite.pragma('table_info(sicar_inventario_agentes)').map(c => c.name);
+  for (const [columna, tipo] of COLUMNAS_RECORRIDO) {
+    if (!existentes.includes(columna)) sqlite.exec(`ALTER TABLE sicar_inventario_agentes ADD COLUMN ${columna} ${tipo}`);
+  }
 }
 
 // Orden determinista y forma fija: el mismo conjunto de impuestos produce siempre el mismo texto.
@@ -75,12 +85,19 @@ function crearRepositorioInventario(sqlite) {
         recibido_en=excluded.recibido_en`),
     borrarCosto: sqlite.prepare('DELETE FROM sicar_inventario_costos WHERE sucursal_id=? AND art_id=?'),
     borrarConfirmacion: sqlite.prepare('DELETE FROM sicar_inventario_confirmaciones WHERE sucursal_id=? AND art_id=?'),
-    agente: sqlite.prepare(`INSERT INTO sicar_inventario_agentes (sucursal_id, version, version_recibida_en, costos_recibidos_en)
-      VALUES (@sucursal_id, @version, @version_recibida_en, @costos_recibidos_en)
+    agente: sqlite.prepare(`INSERT INTO sicar_inventario_agentes (sucursal_id, version, version_recibida_en, costos_recibidos_en,
+        recorrido_iniciado_en, recorrido_articulos, recorrido_recibido_en)
+      VALUES (@sucursal_id, @version, @version_recibida_en, @costos_recibidos_en,
+        @recorrido_iniciado_en, @recorrido_articulos, @recorrido_recibido_en)
       ON CONFLICT(sucursal_id) DO UPDATE SET
         version=COALESCE(excluded.version, version),
         version_recibida_en=COALESCE(excluded.version_recibida_en, version_recibida_en),
-        costos_recibidos_en=COALESCE(excluded.costos_recibidos_en, costos_recibidos_en)`),
+        costos_recibidos_en=COALESCE(excluded.costos_recibidos_en, costos_recibidos_en),
+        recorrido_iniciado_en=CASE WHEN excluded.recorrido_recibido_en IS NULL THEN recorrido_iniciado_en
+          ELSE excluded.recorrido_iniciado_en END,
+        recorrido_articulos=CASE WHEN excluded.recorrido_recibido_en IS NULL THEN recorrido_articulos
+          ELSE excluded.recorrido_articulos END,
+        recorrido_recibido_en=COALESCE(excluded.recorrido_recibido_en, recorrido_recibido_en)`),
     base: sqlite.prepare(`SELECT e.sucursal_id, e.art_id, e.existencia_diezmilesimas, e.actualizado_en,
         a.clave, a.descripcion, a.departamento, (a.art_id IS NOT NULL) AS en_catalogo,
         c.estado AS costo_estado, c.pre_compra_prom, c.precio_compra, c.impuestos,
@@ -92,7 +109,8 @@ function crearRepositorioInventario(sqlite) {
       LEFT JOIN sicar_inventario_confirmaciones f ON f.sucursal_id = e.sucursal_id AND f.art_id = e.art_id
       WHERE (@sucursal IS NULL OR e.sucursal_id = @sucursal)
       ORDER BY e.sucursal_id, length(e.art_id), e.art_id`),
-    agentes: sqlite.prepare('SELECT sucursal_id, version, version_recibida_en, costos_recibidos_en FROM sicar_inventario_agentes'),
+    agentes: sqlite.prepare(`SELECT sucursal_id, version, version_recibida_en, costos_recibidos_en, recorrido_iniciado_en,
+      recorrido_articulos, recorrido_recibido_en FROM sicar_inventario_agentes`),
     foto: sqlite.prepare(`INSERT INTO sicar_inventario_fotos (fecha, sucursal_id, estado, piezas_diezmilesimas, articulos_positivos,
         negativos, sin_costo, costo_cero, iva_pendiente, sin_catalogo, sin_confirmar, subtotal_centavos, total_centavos,
         capturado_desde, capturado_hasta, recibido_hasta, costo_desde, agente_version, motivos, criterio, departamentos, firma, calculado_en)
@@ -124,7 +142,7 @@ function crearRepositorioInventario(sqlite) {
         || '|' || (SELECT count(*) || ':' || ifnull(max(recibido_en), '') FROM sicar_inventario_costos)
         || '|' || (SELECT count(*) || ':' || ifnull(max(recibido_en), '') FROM sicar_inventario_confirmaciones)
         || '|' || (SELECT count(*) || ':' || ifnull(max(version_recibida_en), '') || ifnull(max(costos_recibidos_en), '')
-          FROM sicar_inventario_agentes)
+          || ifnull(max(recorrido_recibido_en), '') FROM sicar_inventario_agentes)
         || '|' || (SELECT count(*) || ':' || ifnull(max(actualizado_en), '') FROM sicar_articulos) AS marca`),
   };
 
@@ -153,9 +171,13 @@ function crearRepositorioInventario(sqlite) {
       if (Object.hasOwn(e, 'costo')) { guardarCosto({ sucursalId, articulo: e, capturadoEn, recibidoEn }); conCosto = true; }
     }
     const version = lote.inventario_agente?.version ?? null;
-    if (version || conCosto) {
+    // El marcador ya viene validado (sicarIngesta): se guarda normalizado a UTC; sin marcador, la vuelta anterior queda igual.
+    const recorrido = lote.inventario_agente?.recorrido_completo ?? null;
+    if (version || conCosto || recorrido) {
       s.agente.run({ sucursal_id: sucursalId, version, version_recibida_en: version ? recibidoEn : null,
-        costos_recibidos_en: conCosto ? recibidoEn : null });
+        costos_recibidos_en: conCosto ? recibidoEn : null,
+        recorrido_iniciado_en: recorrido ? new Date(recorrido.iniciado_en).toISOString() : null,
+        recorrido_articulos: recorrido ? recorrido.articulos : null, recorrido_recibido_en: recorrido ? recibidoEn : null });
     }
   }
 

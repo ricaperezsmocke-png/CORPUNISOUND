@@ -1232,3 +1232,37 @@ test('inventario: venta web sin inventario sigue usando la generación de 67 tab
   const m = await s.crearSnapshotSicar(f.repo, f.drive, { DB: f.DB, llave: LLAVE });
   assert.equal(Object.keys(m.conteos).length, 67);
 });
+
+// Recorrido completo (revisión 2026-12-09): tres columnas nuevas al final de sicar_inventario_agentes. Una copia de 72 tablas
+// tomada antes de la revisión trae las filas de agentes sin ellas: se restaura igual y la tienda queda sin vuelta completa.
+test('inventario: copia de 72 tablas anterior al recorrido completo restaura agentes sin vuelta completa', async t => {
+  const f = preparar(t), g = preparar(t), s = api();
+  sembrarInventario(f);
+  f.sqlite.prepare(`UPDATE sicar_inventario_agentes SET recorrido_iniciado_en='2026-11-30T22:00:00.000Z', recorrido_articulos=2,
+    recorrido_recibido_en='2026-11-30T23:00:00.000Z'`).run();
+  const m = await s.crearSnapshotSicar(f.repo, f.drive, { DB: f.DB, llave: LLAVE });
+  assert.equal(Object.keys(m.conteos).length, 72);
+  // La copia nueva conserva la vuelta completa tal cual.
+  s.configurarContexto(g.repo, { DB: g.DB, llave: LLAVE });
+  let p = await s.prepararRestauracionSicar(g.repo, f.drive, m);
+  try { p.aplicar(); } finally { p.liberar(); }
+  assert.deepEqual(filasDe(g, 'sicar_inventario_agentes'), filasDe(f, 'sicar_inventario_agentes'));
+  // La copia vieja: mismas 72 tablas, filas de agentes sin las tres columnas nuevas.
+  const vieja = structuredClone(m);
+  const { empaquetar } = require('./respaldoCifrado');
+  const crypto = require('node:crypto');
+  for (const c of vieja.trozos.filter(x => x.tabla === 'sicar_inventario_agentes')) {
+    const datos = desempaquetar(await f.drive.descargarArchivoDeDrive(f.DB, c.drive_file_id), LLAVE);
+    datos.filas = datos.filas.map(({ recorrido_iniciado_en, recorrido_articulos, recorrido_recibido_en, ...resto }) => resto);
+    const bytes = empaquetar(datos, LLAVE);
+    const { id } = await f.drive.subirArchivoADrive(f.DB, { contenidoBuffer: bytes });
+    Object.assign(c, { drive_file_id: id, bytes: bytes.length, hash: crypto.createHash('sha256').update(bytes).digest('hex'),
+      bytes_json: Buffer.byteLength(JSON.stringify(datos)) });
+  }
+  p = await s.prepararRestauracionSicar(g.repo, f.drive, vieja);
+  try { p.aplicar(); } finally { p.liberar(); }
+  const [agente] = filasDe(g, 'sicar_inventario_agentes');
+  assert.equal(agente.version, '1.1.0');
+  assert.deepEqual([agente.recorrido_iniciado_en, agente.recorrido_articulos, agente.recorrido_recibido_en], [null, null, null]);
+  assert.deepEqual(g.sqlite.pragma('foreign_key_check'), []);
+});

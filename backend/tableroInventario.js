@@ -107,8 +107,22 @@ const ordenDepartamento = (a, b) => {
   return a.departamento.localeCompare(b.departamento, 'es') || (a.departamento < b.departamento ? -1 : 1);
 };
 
+/**
+ * Vuelta completa de existencias (revisión 2026-12-09). Lo que llegó no prueba que llegó todo: solo el marcador
+ * `recorrido_completo` del agente lo afirma. Su inicio vale lo más antiguo entre el reloj de la tienda y la recepción
+ * en el servidor: un reloj adelantado no rejuvenece la vuelta. Sin marcador → null (nunca se supone completa).
+ */
+function vueltaDe(agente) {
+  const iniciado = agente?.recorrido_iniciado_en ?? null;
+  const recibido = agente?.recorrido_recibido_en ?? null;
+  if (!iniciado || !recibido || !Number.isFinite(Date.parse(iniciado)) || !Number.isFinite(Date.parse(recibido))) return null;
+  if (!Number.isSafeInteger(agente.recorrido_articulos) || agente.recorrido_articulos < 0) return null;
+  return { iniciado, desde: momento(iniciado, recibido), articulos: agente.recorrido_articulos };
+}
+
 function resumirTienda(sucursal, filas, agente, ahora, criterio) {
   const id = Number(sucursal.id);
+  const vuelta = vueltaDe(agente);
   const base = { sucursal_id: id, nombre: sucursal.nombre ?? null, tipo: tipoDeTienda(id),
     agente: { version: agente?.version ?? null, costos_recibidos_en: agente?.costos_recibidos_en ?? null } };
   if (!filas.length) {
@@ -116,17 +130,28 @@ function resumirTienda(sucursal, filas, agente, ahora, criterio) {
       negativos: null, sin_costo: null, costo_cero: null, iva_pendiente: null, sin_catalogo: null, costo_no_recibido: null,
       subtotal_centavos: null, total_centavos: null,
       frescura: { capturado_desde: null, capturado_hasta: null, recibido_hasta: null, costo_desde: null, sin_confirmar: null,
-        vieja: null, umbral_horas: UMBRAL_HORAS },
+        vieja: null, umbral_horas: UMBRAL_HORAS, recorrido_desde: vuelta?.desde ?? null, recorrido_articulos: vuelta?.articulos ?? null,
+        fuera_del_recorrido: null },
       departamentos: [] };
   }
   const c = { piezas: 0n, positivos: 0, negativos: 0, sinCosto: 0, cero: 0, iva: 0, sinCatalogo: 0, noRecibido: 0, subtotal: 0n,
-    sinConfirmar: 0 };
+    sinConfirmar: 0, fuera: 0, enVuelta: 0 };
+  // Ambas fechas salen del reloj de la tienda: comparar captura contra inicio de vuelta no depende de su desfase.
+  const dentroDeVuelta = f => vuelta !== null && !!f.confirmado_capturado_en
+    && Date.parse(f.confirmado_capturado_en) >= Date.parse(vuelta.iniciado);
   let capturadoDesde = null, capturadoHasta = null, recibidoHasta = null, costoDesde = null;
   const deptos = new Map();
   for (const f of filas) {
     const confirmado = momento(f.confirmado_capturado_en, f.confirmado_recibido_en);
     if (confirmado === null) c.sinConfirmar++;
     else { capturadoDesde = menor(capturadoDesde, confirmado); capturadoHasta = mayor(capturadoHasta, confirmado); }
+    const enVuelta = dentroDeVuelta(f);
+    if (enVuelta) c.enVuelta++;
+    // Con existencia y fuera de la última vuelta completa: el agente no la volvió a mandar; su cantidad no está confirmada.
+    if (vuelta !== null && confirmado !== null && !enVuelta && BigInt(f.existencia_diezmilesimas) > 0n) {
+      c.fuera++;
+      c.sinConfirmar++;
+    }
     recibidoHasta = mayor(recibidoHasta, f.confirmado_recibido_en ?? f.actualizado_en ?? null);
     const v = valuarArticulo(f, criterio);
     const departamento = f.departamento ?? null;
@@ -150,8 +175,11 @@ function resumirTienda(sucursal, filas, agente, ahora, criterio) {
   }
   const limite = ahora.getTime() - UMBRAL_HORAS * 3600 * 1000;
   const vieja = c.sinConfirmar > 0 || (capturadoDesde !== null && Date.parse(capturadoDesde) < limite)
-    || (costoDesde !== null && Date.parse(costoDesde) < limite);
+    || (costoDesde !== null && Date.parse(costoDesde) < limite) || (vuelta !== null && Date.parse(vuelta.desde) < limite);
+  // Sin vuelta declarada, o con menos artículos guardados de los que el agente dice haber mandado en ella.
+  const recorridoIncompleto = vuelta === null || c.enVuelta < vuelta.articulos;
   const motivos = [];
+  if (recorridoIncompleto) motivos.push('recorrido_incompleto');
   if (c.noRecibido > 0) motivos.push('agente_sin_costos');
   if (c.sinCosto > 0) motivos.push('sin_costo');
   if (c.iva > 0) motivos.push('iva_pendiente');
@@ -159,13 +187,14 @@ function resumirTienda(sucursal, filas, agente, ahora, criterio) {
   if (vieja) motivos.push('vieja');
   if (c.sinCatalogo > 0) motivos.push('sin_catalogo');
   if (c.negativos > 0) motivos.push('negativos');
-  const definitivo = c.sinCosto === 0 && c.iva === 0 && !vieja && !!criterio;
+  const definitivo = c.sinCosto === 0 && c.iva === 0 && !vieja && !recorridoIncompleto && !!criterio;
   return { ...base, estado: definitivo ? 'valuado' : 'pendiente', motivos,
     piezas_diezmilesimas: c.piezas.toString(), articulos_positivos: c.positivos, negativos: c.negativos, sin_costo: c.sinCosto,
     costo_cero: c.cero, iva_pendiente: c.iva, sin_catalogo: c.sinCatalogo, costo_no_recibido: c.noRecibido,
     subtotal_centavos: c.subtotal.toString(), total_centavos: definitivo ? c.subtotal.toString() : null,
     frescura: { capturado_desde: capturadoDesde, capturado_hasta: capturadoHasta, recibido_hasta: recibidoHasta,
-      costo_desde: costoDesde, sin_confirmar: c.sinConfirmar, vieja, umbral_horas: UMBRAL_HORAS },
+      costo_desde: costoDesde, sin_confirmar: c.sinConfirmar, vieja, umbral_horas: UMBRAL_HORAS,
+      recorrido_desde: vuelta?.desde ?? null, recorrido_articulos: vuelta?.articulos ?? null, fuera_del_recorrido: c.fuera },
     departamentos: [...deptos.values()].map(d => ({ departamento: d.departamento, piezas_diezmilesimas: d.piezas.toString(),
       articulos_positivos: d.articulos_positivos, negativos: d.negativos, sin_costo: d.sin_costo, iva_pendiente: d.iva_pendiente,
       subtotal_centavos: d.subtotal.toString() })).sort(ordenDepartamento) };

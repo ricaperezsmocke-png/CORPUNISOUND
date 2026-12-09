@@ -399,6 +399,12 @@ async function prepararRestauracionSicar(repo, drive, manifiesto) {
           }
           if (c.tabla === 'sicar_proveedores' && fila && !Object.hasOwn(fila, 'rfc')
             && !Object.hasOwn(manifiesto.conteos, 'sicar_compras')) fila.rfc = null;
+          // Copia de 72 tablas anterior al recorrido completo (2026-12-09): el agente queda sin vuelta completa, nunca con una inventada.
+          if (c.tabla === 'sicar_inventario_agentes' && fila && !Object.hasOwn(fila, 'recorrido_recibido_en')) {
+            for (const campo of ['recorrido_iniciado_en', 'recorrido_articulos', 'recorrido_recibido_en']) {
+              if (!Object.hasOwn(fila, campo)) fila[campo] = null;
+            }
+          }
           if (c.tabla === 'sicar_detalles' && fila && !Object.hasOwn(fila, 'renglon')) {
             // El snapshot antiguo conserva el orden de rowid, incluso entre trozos.
             const identidad = JSON.stringify([fila.sucursal_id, fila.ven_id]);

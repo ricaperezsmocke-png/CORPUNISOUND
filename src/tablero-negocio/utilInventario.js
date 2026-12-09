@@ -78,17 +78,28 @@ function presentarFrescura(f) {
   if (f.sin_confirmar > 0 && !f.capturado_desde) {
     return { texto: `Recepción ${fechaHora(f.recibido_hasta) || "sin fecha"}; captura sin confirmar`, vieja: true };
   }
-  const desde = masAntigua(f.capturado_desde, f.costo_desde);
+  const desde = masAntigua(masAntigua(f.capturado_desde, f.costo_desde), f.recorrido_desde);
   if (f.vieja) {
-    const extra = f.sin_confirmar > 0 ? ` (${plural(f.sin_confirmar, "artículo", "artículos")} sin fecha de captura)` : "";
+    // Del servidor: sin_confirmar incluye los artículos con existencia que no llegaron en la última vuelta completa.
+    const fuera = Number.isInteger(f.fuera_del_recorrido) && f.fuera_del_recorrido > 0 ? f.fuera_del_recorrido : null;
+    const sinFecha = f.sin_confirmar > 0 && fuera !== null ? f.sin_confirmar - fuera : f.sin_confirmar;
+    const partes = [];
+    if (fuera) partes.push(`${plural(fuera, "artículo no llegó", "artículos no llegaron")} en la última vuelta completa del agente`);
+    if (sinFecha > 0) partes.push(`${plural(sinFecha, "artículo", "artículos")} sin fecha de captura`);
+    const extra = partes.length ? ` (${partes.join("; ")})` : "";
     return { texto: `Sin confirmar desde ${fechaHora(desde) || "fecha desconocida"}${extra}`, vieja: true };
   }
   return { texto: desde ? `Al día (dato más antiguo: ${fechaHora(desde)})` : "—", vieja: false };
 }
 
+const RECORRIDO_INCOMPLETO = "El agente de esta tienda todavía no termina de mandar el inventario completo "
+  + "(lo que se ve puede ser solo una parte); el total aparece cuando termine su vuelta completa";
+const recorridoIncompleto = (t) => Array.isArray(t.motivos) && t.motivos.includes("recorrido_incompleto");
+
 /** Avisos de una tienda con datos, en el orden en que un dueño los atiende. */
 function avisosDeTienda(t) {
   const avisos = [];
+  if (recorridoIncompleto(t)) avisos.push(RECORRIDO_INCOMPLETO);
   const noRecibido = t.costo_no_recibido > 0 ? t.costo_no_recibido : 0;
   const sinCostoSicar = t.sin_costo > noRecibido ? t.sin_costo - noRecibido : 0;
   if (noRecibido > 0) {
@@ -108,6 +119,7 @@ function avisosDeTienda(t) {
 /** Lo que falta para que el parcial sea total, en frase corta. */
 function faltantesDeTienda(t, frescura) {
   const faltan = [];
+  if (recorridoIncompleto(t)) faltan.push("la vuelta completa del agente (inventario completo)");
   if (t.sin_costo > 0) faltan.push(plural(t.sin_costo, "artículo sin costo", "artículos sin costo"));
   if (t.iva_pendiente > 0) faltan.push(`IVA por confirmar en ${t.iva_pendiente}`);
   if (t.costo_no_recibido > 0) faltan.push("agente sin actualizar");

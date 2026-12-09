@@ -190,3 +190,69 @@ test('el temporizador no se instala dos veces, no se solapa, respeta mantenimien
   assert.notEqual(otra, detener, 'tras detener se puede volver a instalar');
   otra();
 });
+
+// Recorrido completo (revisión 2026-12-09). Mismo camino que la ruta: validarLoteSicar y luego aplicarLote.
+const { validarLoteSicar } = require('./sicarIngesta');
+const { resumirInventario } = require('./tableroInventario');
+function vuelta(repo, sucursalId, sequence, existencias, captured_at, recorrido) {
+  const lote = validarLoteSicar({ schema_version: 1, mapping_version: 'ocosingo-f0-v1',
+    batch_id: `6f1c2a90-0000-4000-8000-${String(sucursalId * 1000 + Number(sequence)).padStart(12, '0')}`, sequence, captured_at,
+    mode: 'incremental', window: { from: '2026-11-30T00:00:00-06:00', to: captured_at }, clientes: [], ventas: [], existencias,
+    inventario_agente: { version: '1.1.0', ...(recorrido ? { recorrido_completo: recorrido } : {}) } });
+  return repo.aplicarLote({ sucursalId, lote, hash: `v${sucursalId}-${sequence}` });
+}
+const resumenDe = (repo, ahora) => resumirInventario({ sucursales: SUCURSALES, filas: repo.inventario.leerBaseInventario(),
+  agentes: repo.inventario.leerAgentes(), ahora: new Date(ahora), criterioConfirmado: CRITERIO_SICAR4 });
+
+test('recorrido: llega solo la primera página → NO completo; llega la segunda con el marcador → completo', t => {
+  const { repo } = prepararDB(t);
+  vuelta(repo, 1, '1', [existencia('7', '1.0000')], '2026-12-04T15:00:00.000Z');
+  let oco = resumenDe(repo, '2026-12-04T15:30:00.000Z').tiendas.find(x => x.sucursal_id === 1);
+  assert.equal(oco.estado, 'pendiente', 'media vuelta no es inventario completo');
+  assert.equal(oco.total_centavos, null);
+  assert.equal(oco.subtotal_centavos, '11600');
+  assert.ok(oco.motivos.includes('recorrido_incompleto'));
+  vuelta(repo, 1, '2', [existencia('8', '2.0000')], '2026-12-04T15:01:00.000Z',
+    { iniciado_en: '2026-12-04T14:59:00.000Z', articulos: 2 });
+  oco = resumenDe(repo, '2026-12-04T15:30:00.000Z').tiendas.find(x => x.sucursal_id === 1);
+  assert.deepEqual([oco.estado, oco.total_centavos], ['valuado', '34800']);
+});
+
+test('recorrido: un marcador inválido rechaza el lote entero y no deja nada escrito', t => {
+  const { sqlite, repo } = prepararDB(t);
+  assert.throws(() => vuelta(repo, 1, '1', [existencia('7', '1.0000')], '2026-12-04T15:00:00.000Z',
+    { iniciado_en: '2026-12-04T15:00:01.000Z', articulos: 1 }), e => e.codigo === 'RECORRIDO_INVALIDO');
+  assert.throws(() => vuelta(repo, 1, '1', [existencia('7', '1.0000')], '2026-12-04T15:00:00.000Z',
+    { iniciado_en: '2026-12-04T14:00:00.000Z', articulos: 1, extra: true }), e => e.codigo === 'PROPIEDAD_NO_DECLARADA');
+  assert.equal(repo.estado(1).siguiente_secuencia, '1');
+  for (const tabla of ['sicar_existencias', 'sicar_inventario_confirmaciones', 'sicar_inventario_agentes']) {
+    assert.equal(sqlite.prepare(`SELECT count(*) n FROM ${tabla}`).get().n, 0, tabla);
+  }
+});
+
+test('recorrido: la foto y el cierre del último día del mes de una tienda sin vuelta completa no son definitivos', t => {
+  const { sqlite, repo, capturar } = prepararDB(t);
+  vuelta(repo, 1, '1', [existencia('7', '1.0000')], '2026-11-30T20:00:00.000Z');
+  capturar('2026-11-30T20:05:00.000Z');
+  const foto = () => sqlite.prepare("SELECT estado, total_centavos, subtotal_centavos, motivos FROM sicar_inventario_fotos WHERE sucursal_id=1")
+    .get();
+  assert.equal(foto().estado, 'pendiente');
+  assert.equal(foto().total_centavos, null, 'el cierre del mes no puede guardar como total media vuelta');
+  assert.ok(JSON.parse(foto().motivos).includes('recorrido_incompleto'));
+  assert.equal(cierres(sqlite).length, 1, 'el detalle por artículo se guarda como evidencia');
+  vuelta(repo, 1, '2', [], '2026-11-30T20:10:00.000Z', { iniciado_en: '2026-11-30T19:59:00.000Z', articulos: 1 });
+  capturar('2026-11-30T20:15:00.000Z');
+  assert.deepEqual([foto().estado, foto().total_centavos], ['valuado', '11600']);
+});
+
+test('recorrido: el lote del agente 1.0.0 sin marcador se acepta y la tienda queda pendiente', t => {
+  const { repo } = prepararDB(t);
+  const lote = validarLoteSicar({ schema_version: 1, mapping_version: 'ocosingo-f0-v1', batch_id: '6f1c2a90-0000-4000-8000-000000009001',
+    sequence: '1', captured_at: '2026-12-04T15:00:00.000Z', mode: 'incremental',
+    window: { from: '2026-12-04T00:00:00-06:00', to: '2026-12-04T09:00:00-06:00' }, clientes: [], ventas: [],
+    existencias: [{ art_id: '7', existencia: '1.0000' }], inventario_agente: { version: '1.0.0' } });
+  assert.equal(repo.aplicarLote({ sucursalId: 1, lote, hash: 'viejo-1' }).next_sequence, '2');
+  const oco = resumenDe(repo, '2026-12-04T15:30:00.000Z').tiendas.find(x => x.sucursal_id === 1);
+  assert.equal(oco.estado, 'pendiente');
+  assert.ok(oco.motivos.includes('recorrido_incompleto'));
+});
