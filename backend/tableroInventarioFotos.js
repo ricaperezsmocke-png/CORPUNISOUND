@@ -157,7 +157,8 @@ function leerHistorialConHuecos(repo, { desde, hasta }) {
     if (!series.has(foto.sucursal_id)) series.set(foto.sucursal_id, { sucursal_id: foto.sucursal_id, puntos: fechas.map(() => null) });
     series.get(foto.sucursal_id).puntos[indice.get(foto.fecha)] = {
       estado: foto.estado, total_centavos: foto.total_centavos, subtotal_centavos: foto.subtotal_centavos,
-      piezas_diezmilesimas: foto.piezas_diezmilesimas, sin_costo: foto.sin_costo, iva_pendiente: foto.iva_pendiente,
+      piezas_diezmilesimas: foto.piezas_diezmilesimas, articulos_positivos: foto.articulos_positivos, sin_costo: foto.sin_costo,
+      iva_pendiente: foto.iva_pendiente,
       motivos: foto.motivos, capturado_desde: foto.capturado_desde, capturado_hasta: foto.capturado_hasta,
       calculado_en: foto.calculado_en, criterio: foto.criterio };
   }

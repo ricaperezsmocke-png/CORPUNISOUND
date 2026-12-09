@@ -118,6 +118,9 @@ test('servidor caído todo el último día: no se fabrica un cierre con datos de
   const historial = require('./tableroInventarioFotos').leerHistorialConHuecos(repo.inventario, { desde: '2026-11-28', hasta: '2026-12-01' });
   assert.deepEqual(historial.fechas, ['2026-11-28', '2026-11-29', '2026-11-30', '2026-12-01']);
   assert.equal(historial.series.find(s => s.sucursal_id === 1).puntos[1], null);
+  // El globo necesita los contadores para no presentar un $0.00 como parcial conocido (revisión 2026-12-09).
+  const punto = historial.series.find(s => s.sucursal_id === 1).puntos[0];
+  assert.deepEqual([punto.articulos_positivos, punto.sin_costo, punto.iva_pendiente], [1, 0, 0]);
 });
 
 test('comparación con el cierre anterior: sin cierre, incompleto, criterio distinto o base cero no inventan porcentaje', () => {

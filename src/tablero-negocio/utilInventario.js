@@ -235,11 +235,21 @@ function pesosParaGrafica(centavos) {
   return Number(valor / 100n) + Number(valor % 100n) / 100;
 }
 
+// Misma regla que la tabla (presentarFilaInventario): sin ningún artículo valuado, el subtotal no es un valor conocido.
+// Sin contadores (total del negocio, fotos viejas) solo un subtotal distinto de cero cuenta como parcial.
+function parcialConocido(p) {
+  const parcial = pesosDeCentavos(p.subtotal_centavos);
+  if (!parcial) return null;
+  const n = valuados(p);
+  if (n !== null) return n > 0 ? parcial : null;
+  return /^0+$/.test(p.subtotal_centavos) ? null : parcial;
+}
+
 function infoPunto(p) {
   if (!p) return { texto: "Sin foto ese día" };
   if (p.total_centavos !== null && p.total_centavos !== undefined) return { texto: pesosDeCentavos(p.total_centavos) };
-  const parcial = pesosDeCentavos(p.subtotal_centavos);
-  return { texto: parcial ? `Pendiente (parcial ${parcial})` : "Pendiente" };
+  const parcial = parcialConocido(p);
+  return { texto: parcial ? `Pendiente (parcial ${parcial})` : "Pendiente (sin valor conocido todavía)" };
 }
 
 /**

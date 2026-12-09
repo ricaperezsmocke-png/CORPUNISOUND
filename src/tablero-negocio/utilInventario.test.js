@@ -445,3 +445,15 @@ test("caducidad local: una tienda pendiente deja de decir «Al día» pasado el 
   assert.deepEqual(r.tiendas[1], SIN_DATOS, "sin datos no tiene frescura que caducar");
   assert.deepEqual(r.total.pendientes, [1, 7], "no se duplican pendientes");
 });
+
+// Revisión 2026-12-09 (navegador): el globo usa la misma regla que la tabla; un parcial de $0.00 por falta de costos
+// no es un valor conocido.
+test("globo del historial: tienda pendiente sin ningún artículo valuado dice «sin valor conocido todavía», no $0.00", () => {
+  const h = { fechas: ["2026-12-01"], tiendas: [{ sucursal_id: 1, nombre: "Ocosingo", tipo: "fisica" }],
+    series: [{ sucursal_id: 1, puntos: [{ estado: "pendiente", total_centavos: null, subtotal_centavos: "0", articulos_positivos: 3,
+      sin_costo: 3, iva_pendiente: 0 }] }], total: { puntos: [null] } };
+  const s = prepararSerieInventario(h);
+  assert.equal(s.datos[0].info.t1.texto, "Pendiente (sin valor conocido todavía)");
+  const con = { ...h, series: [{ sucursal_id: 1, puntos: [{ ...h.series[0].puntos[0], subtotal_centavos: "90000", sin_costo: 2 }] }] };
+  assert.equal(prepararSerieInventario(con).datos[0].info.t1.texto, "Pendiente (parcial $900.00)");
+});
