@@ -6,6 +6,7 @@ import {
 import { ModalPrecio, ModalGrupo, ModalConfirmar, ModalRevocarGrupo } from "./AccionesCatalogo.jsx";
 import Historial from "./Historial.jsx";
 import CapturistasPrecio from "./CapturistasPrecio.jsx";
+import Pagina from "./Pagina.jsx";
 import { contadorDePeticiones } from "../sicar/cortesSicar.js";
 
 const PAGINA = "mx-auto max-w-7xl p-4 sm:p-6";
@@ -195,7 +196,7 @@ export default function VentaEnLinea({ usuario }) {
   }, [texto]);
 
   const cargar = useCallback(async () => {
-    if (!permitido || pestana === "historial" || pestana === "capturistas") return;
+    if (!permitido || pestana === "historial" || pestana === "capturistas" || pestana === "pagina") return;
     const n = peticiones.current.nueva();
     setCargando(true);
     setError("");
@@ -249,7 +250,7 @@ export default function VentaEnLinea({ usuario }) {
     <div className={PAGINA}>
       <h1 className="text-xl font-semibold text-slate-900">Venta en línea</h1>
       <p className="mt-1 text-sm text-slate-600">
-        Qué productos de CEDIS pueden ir a la página y a MercadoLibre, y su precio web. Todavía no se publica nada: eso llega en la Entrega 2.
+        Qué productos de CEDIS pueden ir a la página y a MercadoLibre, y su precio web. Lo autorizado con precio se da de alta apagado en la página; todavía no se vende nada.
       </p>
       {datos?.cedis?.sin_contacto ? (
         <p className={AVISO} role="status">
@@ -266,15 +267,16 @@ export default function VentaEnLinea({ usuario }) {
       )}
       {aviso && <p className={AVISO} role="status">{aviso}</p>}
 
-      <div role="tablist" className="mt-4 flex gap-1 border-b border-slate-300">
-        {[["catalogo", "Catálogo"], ["nuevos", "Nuevos por aprobar"], ["historial", "Historial"],
+      <div role="tablist" className="mt-4 flex flex-wrap gap-1 border-b border-slate-300">
+        {[["catalogo", "Catálogo"], ["nuevos", "Nuevos por aprobar"], ["pagina", "En la página"], ["historial", "Historial"],
           ...(capacidades.puede_autorizar ? [["capturistas", "Quién captura precio"]] : [])].map(([id, nombre]) => (
           <button key={id} type="button" role="tab" aria-selected={pestana === id} className={pestana === id ? PESTANA_ON : PESTANA_OFF}
             onClick={() => cambiarPestana(id)}>{nombre}</button>
         ))}
       </div>
 
-      {pestana === "capturistas" ? <div className="mt-4"><CapturistasPrecio /></div> : pestana === "historial" ? (
+      {pestana === "pagina" ? <div className="mt-4"><Pagina puedeAjustar={!!capacidades.puede_autorizar} /></div>
+        : pestana === "capturistas" ? <div className="mt-4"><CapturistasPrecio /></div> : pestana === "historial" ? (
         <div className="mt-4"><Historial /></div>
       ) : (
         <div className="mt-4 grid gap-4 lg:grid-cols-[260px_1fr]">

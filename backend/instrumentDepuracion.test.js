@@ -124,3 +124,16 @@ test("estructuras inesperadas (frame.vars no es objeto, valores primitivos raros
   };
   assert.doesNotThrow(() => depurarSecretos(evento));
 });
+
+test("la llave de PrestaShop se filtra por valor y la cabecera 'autorizacion' por nombre", () => {
+  const previa = process.env.PRESTASHOP_LLAVE;
+  process.env.PRESTASHOP_LLAVE = "PSLLAVE".repeat(5);
+  try {
+    const evento = eventoConVars({ k: `algo ${"PSLLAVE".repeat(5)} algo`, autorizacion: "Basic abc" });
+    const vars = depurarSecretos(evento).exception.values[0].stacktrace.frames[0].vars;
+    assert.ok(!JSON.stringify(vars).includes("PSLLAVE".repeat(5)));
+    assert.ok(!JSON.stringify(vars).includes("Basic abc"));
+  } finally {
+    if (previa === undefined) delete process.env.PRESTASHOP_LLAVE; else process.env.PRESTASHOP_LLAVE = previa;
+  }
+});

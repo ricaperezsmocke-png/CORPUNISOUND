@@ -195,6 +195,12 @@ existencia, con signo y 4 decimales tal cual las guarda SICAR (una negativa se m
   `EXISTENCIA_OMITIDA art_id=...` en el registro. Ese artículo conserva en CORPUNISOUND lo último que se confirmó y, si
   no se vuelve a confirmar, la pantalla lo muestra en gris pasadas 36 horas. No detiene nada.
 
+**Aviso de vida (solo CEDIS, venta en línea).** Con `"aviso_de_vida": true` en `config.json` (además de
+`"existencias": true`), cada corrida que termina de leer **todas** las existencias le dice a CORPUNISOUND a qué hora
+terminó, aunque no haya cambios. La página web usa esa hora: si CEDIS deja de avisar 30 minutos en horario de trabajo,
+pone todo en cero. Prenderlo **solo en CEDIS** y **solo cuando el servidor ya lo acepte** (si no, el servidor rechaza el
+lote con `PROPIEDAD_NO_DECLARADA` y el agente se detiene). Las otras tiendas no lo necesitan.
+
 ### Cortes de caja
 
 El agente manda cada corte de caja de SICAR para verlo en CORPUNISOUND con la etiqueta "Cifras según SICAR": caja,

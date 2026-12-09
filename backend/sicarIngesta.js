@@ -289,7 +289,7 @@ function validarVenta(v, indice) {
 function validarSobreSicar(body) {
   objeto(body, ['schema_version', 'mapping_version', 'batch_id', 'sequence', 'captured_at', 'mode', 'window', 'clientes', 'ventas', 'articulos',
     'proveedores', 'existencias', 'cortes', 'mostrador', 'traspasos', 'traspasos_omitidos', 'compras', 'compras_omitidas',
-    'inventario_agente']);
+    'existencias_comparadas_en', 'existencias_omitidas', 'inventario_agente']);
   if (body.schema_version !== 1) fallar('VERSION_NO_SOPORTADA', 400);
   if (typeof body.batch_id !== 'string' || !UUID.test(body.batch_id)) fallar('BATCH_INVALIDO', 400);
 }
@@ -304,6 +304,19 @@ function validarLoteSicar(body, mapping = 'ocosingo-f0-v1') {
   fecha(body.window.from);
   fecha(body.window.to);
   if (Date.parse(body.window.from) > Date.parse(body.window.to)) fallar('VENTANA_INVALIDA');
+  // Aviso de vida (venta en línea E2): la comparación terminó antes de armar el sobre, nunca después.
+  if (body.existencias_comparadas_en !== undefined) {
+    fecha(body.existencias_comparadas_en);
+    if (Date.parse(body.existencias_comparadas_en) > Date.parse(body.captured_at)) fallar('FECHA_INVALIDA');
+  }
+  // Existencias que el agente no supo leer en esa vuelta: solo viajan con el aviso (sin aviso no significan nada).
+  if (body.existencias_omitidas !== undefined) {
+    if (body.existencias_comparadas_en === undefined) fallar();
+    const omitidas = body.existencias_omitidas;
+    if (!Array.isArray(omitidas) || omitidas.length > 500) fallar('LIMITE_ENTIDADES');
+    if (!omitidas.every(esId)) fallar('ID_INVALIDO');
+    if (new Set(omitidas).size !== omitidas.length) fallar('ID_DUPLICADO');
+  }
   arreglo(body.clientes, 100, 'cli_id');
   arreglo(body.ventas, 100, 'ven_id');
   if (body.articulos !== undefined) {

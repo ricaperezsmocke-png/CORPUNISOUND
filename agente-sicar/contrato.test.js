@@ -380,3 +380,35 @@ test('compra con un renglon en cantidad cero o negativa viaja omitida CANTIDAD_I
   repo.aplicarLote({ sucursalId: 6, lote, hash: hashSicar(JSON.stringify(lote)) });
   assert.deepEqual(sqlite.prepare('SELECT com_id, codigo FROM sicar_compras_omitidas').all(), [{ com_id: '41', codigo: 'CANTIDAD_INVALIDA' }]);
 });
+
+test('agente → ruta real: una corrida sin cambios con aviso_de_vida deja el aviso de CEDIS en el servidor', async t => {
+  const sqlite = new Database(':memory:');
+  t.after(() => sqlite.close());
+  const repo = crearRepositorioSicar(sqlite);
+  const llave = crearLlaveSicar(repo, 6, 961).llave;
+  let ruta;
+  registrarAgenteSicar({ use: (_, handler) => { ruta = handler; } }, { repo, mantenimiento: { estaActivo: () => false } });
+  const transportar = (_, opciones) => new Promise(resolve => {
+    const req = Readable.from([Buffer.from(opciones.body, 'utf8')]);
+    Object.assign(req, { method: 'POST', path: '/v1/lotes', socket: { remoteAddress: '127.0.0.1' },
+      headers: { authorization: opciones.headers.Authorization, 'content-type': opciones.headers['Content-Type'] } });
+    const res = new EventEmitter();
+    res.set = () => res;
+    res.status = status => { res.codigo = status; return res; };
+    res.json = datos => { res.emit('close'); resolve({ status: res.codigo, json: async () => datos }); };
+    ruta(req, res);
+  });
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sicar-aviso-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const archivo = path.join(dir, 'estado.json');
+  await guardar(archivo, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-15', existencias: { 1: '3.0000' } });
+  const instante = Date.parse('2026-10-15T18:00:00Z');
+  const fuente = { tamano: 100, validar: async () => {}, tope: async () => '9', clientes: async () => [],
+    ventas: async () => ({ filas: [], clientes: [], detalles: [] }), historial: async () => [],
+    clientesIds: async () => [], porIds: async () => ({ filas: [], clientes: [], detalles: [] }),
+    existenciasDisponibles: true, existencias: async cursor => cursor === '0' ? [{ art_id: '1', existencia: '3.0000' }] : [] };
+  await ejecutar(archivo, { llave, existencias: true, aviso_de_vida: true },
+    { fuente, fetch: transportar, esperar: async () => {}, reloj: () => instante, log: () => {} });
+  const { leerAvisoVida } = require('../backend/sicarRepositorio');
+  assert.equal(leerAvisoVida(sqlite, 6)?.comparadas_en, new Date(instante).toISOString());
+});

@@ -1151,11 +1151,12 @@ function sembrarInventario(f) {
 }
 const filasDe = (f, tabla) => f.sqlite.prepare(`SELECT * FROM ${tabla} ORDER BY rowid`).all();
 
-test('inventario: TABLAS conserva el prefijo de 67 y agrega las cinco nuevas al final', () => {
+test('inventario: TABLAS conserva el prefijo de 71 (página E2) y agrega las cinco nuevas al final', () => {
   const { TABLAS } = api();
-  assert.equal(TABLAS.length, 72);
-  assert.deepEqual(TABLAS.slice(67), INVENTARIO);
+  assert.equal(TABLAS.length, 76);
+  assert.deepEqual(TABLAS.slice(71), INVENTARIO);
   assert.equal(TABLAS[66], 'venta_web_bitacora');
+  assert.equal(TABLAS[70], 'venta_web_ps_avisos');
 });
 
 test('inventario: la copia nueva conserva costos, confirmaciones, versiones, fotos y cierres, con y sin bandeja', async t => {
@@ -1165,7 +1166,7 @@ test('inventario: la copia nueva conserva costos, confirmaciones, versiones, fot
     sembrarInventario(f);
     assert.ok(filasDe(f, 'sicar_inventario_cierres').length === 2, 'el 30 de noviembre deja cierre por artículo');
     const m = await s.crearSnapshotSicar(f.repo, f.drive, { DB: f.DB, llave: LLAVE });
-    assert.equal(Object.keys(m.conteos).length, bandeja ? 93 : 72);
+    assert.equal(Object.keys(m.conteos).length, bandeja ? 97 : 76);
     s.configurarContexto(g.repo, { DB: g.DB, llave: LLAVE });
     const p = await s.prepararRestauracionSicar(g.repo, f.drive, m);
     try { p.aplicar(); } finally { p.liberar(); }
@@ -1188,7 +1189,7 @@ test('inventario: solo fotos de tiendas sin agente y ninguna venta SICAR tambié
   assert.deepEqual(filasDe(g, 'sicar_inventario_fotos'), filasDe(f, 'sicar_inventario_fotos'));
 });
 
-for (const [generacion, bandeja] of [[67, false], [67, true], [58, false], [30, false]]) {
+for (const [generacion, bandeja] of [[71, false], [71, true], [67, false], [67, true], [58, false], [30, false]]) {
   test(`inventario: copia anterior de ${generacion} tablas (bandeja=${bandeja}) deja vacías las tablas nuevas y la ingesta sigue`, async t => {
     const f = preparar(t), g = preparar(t), s = api();
     if (bandeja) for (const db of [f, g]) require('./centroLeads/persistencia').inicializarPersistenciaCentroLeads(db.sqlite);
@@ -1233,21 +1234,21 @@ test('inventario: venta web sin inventario sigue usando la generación de 67 tab
   assert.equal(Object.keys(m.conteos).length, 67);
 });
 
-// Recorrido completo (revisión 2026-12-09): tres columnas nuevas al final de sicar_inventario_agentes. Una copia de 72 tablas
+// Recorrido completo (revisión 2026-12-09): tres columnas nuevas al final de sicar_inventario_agentes. Una copia de 76 tablas
 // tomada antes de la revisión trae las filas de agentes sin ellas: se restaura igual y la tienda queda sin vuelta completa.
-test('inventario: copia de 72 tablas anterior al recorrido completo restaura agentes sin vuelta completa', async t => {
+test('inventario: copia de 76 tablas anterior al recorrido completo restaura agentes sin vuelta completa', async t => {
   const f = preparar(t), g = preparar(t), s = api();
   sembrarInventario(f);
   f.sqlite.prepare(`UPDATE sicar_inventario_agentes SET recorrido_iniciado_en='2026-11-30T22:00:00.000Z', recorrido_articulos=2,
     recorrido_recibido_en='2026-11-30T23:00:00.000Z'`).run();
   const m = await s.crearSnapshotSicar(f.repo, f.drive, { DB: f.DB, llave: LLAVE });
-  assert.equal(Object.keys(m.conteos).length, 72);
+  assert.equal(Object.keys(m.conteos).length, 76);
   // La copia nueva conserva la vuelta completa tal cual.
   s.configurarContexto(g.repo, { DB: g.DB, llave: LLAVE });
   let p = await s.prepararRestauracionSicar(g.repo, f.drive, m);
   try { p.aplicar(); } finally { p.liberar(); }
   assert.deepEqual(filasDe(g, 'sicar_inventario_agentes'), filasDe(f, 'sicar_inventario_agentes'));
-  // La copia vieja: mismas 72 tablas, filas de agentes sin las tres columnas nuevas.
+  // La copia vieja: mismas 76 tablas, filas de agentes sin las tres columnas nuevas.
   const vieja = structuredClone(m);
   const { empaquetar } = require('./respaldoCifrado');
   const crypto = require('node:crypto');
@@ -1270,4 +1271,11 @@ test('inventario: copia de 72 tablas anterior al recorrido completo restaura age
   assert.ok(confirmaciones.length > 0);
   assert.ok(confirmaciones.every(c => c.baja === 0 && c.previo_capturado_en === null), 'la copia vieja no tenía bajas guardadas');
   assert.deepEqual(g.sqlite.pragma('foreign_key_check'), []);
+});
+
+test('inventario: datos de la página sin inventario usan la generación de 71 tablas (la de producción)', async t => {
+  const f = preparar(t), s = api();
+  f.sqlite.exec("INSERT INTO venta_web_config VALUES ('pausa','1')");
+  const m = await s.crearSnapshotSicar(f.repo, f.drive, { DB: f.DB, llave: LLAVE });
+  assert.equal(Object.keys(m.conteos).length, 71);
 });
