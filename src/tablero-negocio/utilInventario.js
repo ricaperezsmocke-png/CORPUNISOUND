@@ -341,17 +341,23 @@ function venceEn(frescura, umbralHoras) {
 export function caducarResumen(resumen, ahora) {
   if (!resumen || !Array.isArray(resumen.tiendas)) return resumen;
   const vencidas = [];
+  let cambio = false;
   const tiendas = resumen.tiendas.map((t) => {
-    if (t.estado !== "valuado") return t;
+    // Sin datos no hay frescura que caducar; ya vencida según el servidor, nada que agregar.
+    if (t.estado === "sin_datos" || t.tipo === "virtual" || t.frescura?.vieja === true) return t;
     const umbral = Number(t.frescura?.umbral_horas) > 0 ? Number(t.frescura.umbral_horas)
       : Number(resumen.umbral_horas) > 0 ? Number(resumen.umbral_horas) : 36;
     const vence = venceEn(t.frescura, umbral);
     if (vence !== null && ahora < vence) return t;
+    cambio = true;
+    // Toda tienda con datos pierde «Al día»; el total solo se retira donde lo había.
+    const caducada = { ...t, motivos: [...(t.motivos || []), "vencida"], frescura: { ...(t.frescura || {}), vieja: true } };
+    if (t.estado !== "valuado") return caducada;
     vencidas.push(t.sucursal_id);
-    return { ...t, estado: "pendiente", total_centavos: null, motivos: [...(t.motivos || []), "vencida"],
-      frescura: { ...(t.frescura || {}), vieja: true }, comparacion: INCOMPLETO };
+    return { ...caducada, estado: "pendiente", total_centavos: null, comparacion: INCOMPLETO };
   });
-  if (!vencidas.length) return resumen;
+  if (!cambio) return resumen;
+  if (!vencidas.length) return { ...resumen, tiendas };
   const total = resumen.total || {};
   const pendientes = [...(total.pendientes || []), ...vencidas.filter((id) => !(total.pendientes || []).includes(id))];
   return { ...resumen, tiendas,

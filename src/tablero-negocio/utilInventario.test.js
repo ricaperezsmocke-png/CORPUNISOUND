@@ -425,3 +425,23 @@ test("el globo del historial no filtra los días sin valor", () => {
   assert.match(fuente, /<Tooltip[^>]*filterNull=\{false\}/);
   assert.match(fuente, /globoDelDia\(/);
 });
+
+// Re-revisión 2026-12-09, hallazgo 3: también caduca la frescura de una tienda PENDIENTE con captura reciente.
+test("caducidad local: una tienda pendiente deja de decir «Al día» pasado el umbral; sin total que retirar", () => {
+  const pend = pendiente({ motivos: ["sin_costo"], sin_costo: 1, subtotal_centavos: "500000",
+    frescura: { ...tienda().frescura, recorrido_desde: RECIENTE } });
+  const resumen = { ...ABIERTO, tiendas: [pend, SIN_DATOS],
+    total: { ...ABIERTO.total, total_centavos: null, completo: false, pendientes: [1, 7] } };
+  assert.match(presentarFilaInventario(pend, AHORA).frescura.texto, /^Al día/);
+  const antes = caducarResumen(resumen, Date.parse("2026-12-06T02:59:59.000Z"));
+  assert.deepEqual(antes, resumen, "antes de 36 h no cambia");
+  const r = caducarResumen(resumen, Date.parse("2026-12-06T15:00:00.000Z")); // 48 h después
+  const fila = presentarFilaInventario(r.tiendas[0], AHORA);
+  assert.doesNotMatch(fila.frescura.texto, /Al día/);
+  assert.match(fila.frescura.texto, /^Sin confirmar desde 04\/12\/2026 09:00/);
+  assert.equal(fila.frescura.vieja, true);
+  assert.ok(fila.avisos.some((a) => a.includes("más de 36 horas")), fila.avisos.join(" | "));
+  assert.equal(fila.importe.texto, "Parcial: $5,000.00", "el parcial se conserva");
+  assert.deepEqual(r.tiendas[1], SIN_DATOS, "sin datos no tiene frescura que caducar");
+  assert.deepEqual(r.total.pendientes, [1, 7], "no se duplican pendientes");
+});
