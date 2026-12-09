@@ -58,7 +58,11 @@ export default function TableroNegocio() {
   const turnoResumen = useRef(0);
   const turnoHistorial = useRef(0);
   const montado = useRef(true);
-  useEffect(() => () => { montado.current = false; }, []);
+  // Se vuelve a marcar al montar: React (StrictMode) monta, desmonta y remonta, y sin esto se descartaba toda respuesta.
+  useEffect(() => {
+    montado.current = true;
+    return () => { montado.current = false; };
+  }, []);
 
   const negar = () => {
     setDenegado(true);
