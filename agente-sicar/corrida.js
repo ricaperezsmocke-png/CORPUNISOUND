@@ -105,6 +105,12 @@ function cache(pagina, estado) {
   for (const v of pagina.filas) ventana[id(v.ven_id)] = String(v.fecha).replace(' ', 'T');
   return ventana;
 }
+// ¿Falta la vuelta diaria de hoy? (1.1.0, plan 2026-12-04 tarea 9). La primera corrida del día la hace, de día o de noche:
+// las tiendas apagan la PC a las 18:00 y esperar la noche o a «antes de ayer» dejaba el catálogo un día atrasado.
+function vueltaPendienteHoy(ultimoDia, hoy) {
+  return ultimoDia !== hoy;
+}
+const mayorId = (a, b) => (BigInt(a) >= BigInt(b) ? a : b);
 function horaLocal(ms) {
   return new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Mexico_City', year: 'numeric', month: '2-digit',
     day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(new Date(ms)).replace(' ', 'T');
@@ -353,22 +359,20 @@ async function ejecutar(archivo, config, deps) {
     // o a mano, después de las ventas. Cada una apagada mientras su interruptor no sea true: un servidor viejo rechaza la
     // colección y detendría las ventas.
     const hoy = horaLocal(reloj()).slice(0, 10);
-    async function listaDiaria(lista, { ahora, disponible, aviso, leer, idDe, seguro, evento }) {
+    async function listaDiaria(lista, { ahora, disponible, aviso, leer, idDe, seguro, evento, maximo }) {
       if (config[lista] !== true) return true;
       // A mano (--articulos-ahora / --proveedores-ahora) se manda una vuelta completa aunque hoy ya se haya mandado:
-      // sirve tras restaurar un respaldo que dejó la lista vacía. Automáticamente, como máximo una vez al día:
-      // de noche o de día si la última vuelta completa fue antes de ayer (o nunca).
+      // sirve tras restaurar un respaldo que dejó la lista vacía. Automáticamente, una vez al día: en la primera corrida
+      // del día (1.1.0). Si la vuelta se corta, el día no se marca y la siguiente corrida sigue donde iba.
       let vueltaCompleta = false;
-      const toca = () => {
-        const ayer = horaLocal(reloj() - 24 * 3600000).slice(0, 10);
-        const atrasada = !estado[`${lista}_dia`] || estado[`${lista}_dia`] < ayer;
-        return ahora ? !vueltaCompleta : estado[`${lista}_dia`] !== hoy && (esHorarioHistorico(new Date(reloj())) || atrasada);
-      };
+      const toca = () => (ahora ? !vueltaCompleta : vueltaPendienteHoy(estado[`${lista}_dia`], hoy));
       if (!toca()) return true;
       if (!disponible) { log(aviso); return true; }
       while (toca()) {
         const filas = await leer(estado[`${lista}_cursor`], 500);
         const cambios = filas.length ? { [`${lista}_cursor`]: id(idDe(filas.at(-1))) } : { [`${lista}_cursor`]: '0', [`${lista}_dia`]: hoy };
+        // El máximo permanente (altas) también avanza con cada página confirmada del barrido; nunca retrocede.
+        if (maximo && filas.length) cambios[maximo] = mayorId(estado[maximo], id(idDe(filas.at(-1))));
         const items = filas.map(fila => {
           const { item, omitido } = seguro(fila);
           if (omitido) omitir(evento, omitido);
@@ -382,7 +386,27 @@ async function ejecutar(archivo, config, deps) {
     if (!await listaDiaria('articulos', { ahora: deps.articulosAhora, disponible: fuente.articulosDisponibles,
       aviso: 'ARTICULOS_NO_DISPONIBLES', leer: (cursor, n) => fuente.articulos(cursor, n), idDe: a => a.art_id,
       seguro: a => { const r = articuloSeguro(a); return { item: { articulo: r.articulo }, omitido: r.omitido }; },
-      evento: 'ARTICULO_OMITIDO' })) return;
+      evento: 'ARTICULO_OMITIDO', maximo: 'articulos_ultimo_id' })) return;
+    // Altas de artículos en CADA corrida (1.1.0): los de art_id mayor al último confirmado, antes de existencias y de las
+    // compras que dependen de ellos. El máximo avanza solo con ACK; uno que el contrato no acepta queda en el registro, el
+    // máximo lo pasa y el barrido diario de mañana lo vuelve a intentar.
+    async function mandarArticulosNuevos() {
+      if (config.articulos !== true || !fuente.articulosDisponibles) return true;
+      while (true) {
+        const desde = estado.articulos_ultimo_id;
+        const filas = await fuente.articulos(desde, 500);
+        if (!filas.length) return true;
+        const ultimo = id(filas.at(-1).art_id);
+        if (BigInt(ultimo) <= BigInt(desde)) throw new Error('ID_INVALIDO');
+        const items = filas.filter(a => BigInt(id(a.art_id)) > BigInt(desde)).map(a => {
+          const r = articuloSeguro(a);
+          if (r.omitido) omitir('ARTICULO_OMITIDO', r.omitido);
+          return { articulo: r.articulo };
+        });
+        if (!await transmitir(items, { articulos_ultimo_id: ultimo }, 'incremental')) return false;
+      }
+    }
+    if (!await mandarArticulosNuevos()) return;
     if (!await listaDiaria('proveedores', { ahora: deps.proveedoresAhora, disponible: fuente.proveedoresDisponibles,
       aviso: 'PROVEEDORES_NO_DISPONIBLES', leer: async (cursor, n) => sinIdsRepetidos(await fuente.proveedores(cursor, n)), idDe: p => p.prv_id,
       seguro: p => { const r = proveedorSeguro(p); return { item: { proveedor: r.proveedor }, omitido: r.omitido }; },
@@ -394,11 +418,8 @@ async function ejecutar(archivo, config, deps) {
     async function mandarExistencias() {
       if (config.existencias !== true) return true;
       if (!fuente.existenciasDisponibles) { avisarUnaVez('EXISTENCIAS_NO_DISPONIBLES'); return true; }
-      // De día también toca si la última vuelta completa fue antes de ayer (o nunca): tiendas que apagan la PC de noche.
-      const ayer = horaLocal(reloj() - 24 * 3600000).slice(0, 10);
-      const atrasada = !estado.existencias_dia || estado.existencias_dia < ayer;
-      const completa = deps.existenciasAhora ? true
-        : estado.existencias_dia !== hoy && (esHorarioHistorico(new Date(reloj())) || atrasada);
+      // Vuelta completa en la primera corrida del día (1.1.0): tiendas que apagan la PC a las 18:00.
+      const completa = deps.existenciasAhora ? true : vueltaPendienteHoy(estado.existencias_dia, hoy);
       const actuales = new Map();
       const omitidas = new Set();
       for (let cursor = '0'; ;) {
@@ -711,4 +732,4 @@ async function ejecutar(archivo, config, deps) {
     await guardarAvisos();
   } finally { await liberar(); }
 }
-module.exports = { ejecutar };
+module.exports = { ejecutar, vueltaPendienteHoy };

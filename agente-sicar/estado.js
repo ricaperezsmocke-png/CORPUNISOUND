@@ -6,7 +6,7 @@ const LIMITE_AVISOS = 5000;
 function inicial() {
   return { version: 1, siguiente_secuencia: '1', fase: 'clientes', cli_id: '0', ven_id: '0', his_id: '0',
     tope: null, enviadas: {}, ventana: {}, pendiente: null, detenido: null, ultimo_envio: null,
-    articulos_cursor: '0', articulos_dia: null, proveedores_cursor: '0', proveedores_dia: null,
+    articulos_cursor: '0', articulos_dia: null, articulos_ultimo_id: '0', proveedores_cursor: '0', proveedores_dia: null,
     existencias: {}, existencias_dia: null, cortes_cursor: '0',
     cortes_enviados: [], mostrador_cursor: '0', mostrador_desde_ven_id: null, mostrador_enviadas: {}, mostrador_terminado: false,
     compras_cursor: '0', compras_semana: null, compras_vuelta: null, compras_firmas: {},
@@ -40,6 +40,10 @@ async function cargar(archivo) {
     const dia = estado[`${lista}_dia`];
     if (dia !== null && (typeof dia !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(dia))) throw new Error('ESTADO_INVALIDO');
   }
+  // Altas de artículos (1.1.0): el art_id más alto que el servidor confirmó, en el barrido diario o en las altas de cada
+  // corrida. Permanente: el barrido diario reinicia su cursor pero no este. Un estado.json de antes arranca en '0'.
+  estado.articulos_ultimo_id ??= '0';
+  if (typeof estado.articulos_ultimo_id !== 'string' || !/^\d+$/.test(estado.articulos_ultimo_id)) throw new Error('ESTADO_INVALIDO');
   // Existencias: lo último que el servidor CONFIRMÓ por artículo. Un estado.json de antes arranca con el mapa vacío (la
   // primera corrida manda todas). Un mapa raro detiene: compararía contra basura y dejaría de mandar cambios. La única
   // excepción es '?': la marca de un artículo de un lote descartado, que nunca coincide con un valor real.

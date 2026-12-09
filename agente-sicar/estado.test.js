@@ -335,3 +335,17 @@ test('registro de compra omitida muestra ARTICULO_INVALIDO y TEXTO_INVALIDO', ()
 test('registro de compra omitida muestra CANTIDAD_INVALIDA', () => {
   assert.equal(registrar(x => x)('COMPRA_OMITIDA', { com_id: '41', codigo: 'CANTIDAD_INVALIDA' }), 'COMPRA_OMITIDA com_id=41 codigo=CANTIDAD_INVALIDA');
 });
+
+test('articulos_ultimo_id: un estado.json de antes arranca en 0 y rechaza valores raros', async t => {
+  const archivo = await entorno(t);
+  const viejo = inicial();
+  delete viejo.articulos_ultimo_id;
+  await guardar(archivo, viejo);
+  assert.equal((await cargar(archivo)).articulos_ultimo_id, '0');
+  await guardar(archivo, { ...viejo, articulos_ultimo_id: '9007199254740993' });
+  assert.equal((await cargar(archivo)).articulos_ultimo_id, '9007199254740993');
+  for (const raro of [12, '-1', '1.5', 'abc', '']) {
+    await guardar(archivo, { ...viejo, articulos_ultimo_id: raro });
+    await assert.rejects(cargar(archivo), /ESTADO_INVALIDO/);
+  }
+});
