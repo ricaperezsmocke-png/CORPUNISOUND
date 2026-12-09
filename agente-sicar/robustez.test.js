@@ -488,3 +488,60 @@ test('--verificar explica por qué la cifra de público por número de cliente y
   assert.match(texto, /sin nombre/);
   assert.match(texto, /PÚBLICO EN GENERAL/);
 });
+
+// ---- Tarea 10 (plan 2026-12-04): --verificar-costos, diagnostico corto antes de las 17:45 ----
+test('--verificar-costos: solo metadatos y muestra de 20, sin importes ni secretos, sin enviar ni tocar el estado', async t => {
+  const { main } = require('./index');
+  const dir = await carpeta(t);
+  const archivo = path.join(dir, 'config.json');
+  const estadoRuta = path.join(dir, 'estado.json');
+  await fs.writeFile(archivo, JSON.stringify({ mysql: { host: 'localhost', database: 'sicar', password: 'clave-secreta-mysql' },
+    llave: 'llave-secreta-agente', estado: estadoRuta, existencias: true }));
+  const impresas = [], limites = [];
+  const muestra = [
+    { art_id: '1', preCompraProm: '150.123', precioCompra: '170.555', impuestos: [{ imp_id: '1', tasa: '16.000000', tras: 1, status: 1, tipoFactor: 'Tasa' }] },
+    { art_id: '2', preCompraProm: '0.000', precioCompra: '98.765', impuestos: [{ imp_id: '6', tasa: '8.000000', tras: 1, status: 1, tipoFactor: 'Tasa' }] },
+    { art_id: '3', preCompraProm: '0.000', precioCompra: '0.000', impuestos: [{ imp_id: '2', tasa: '0.000000', tras: 1, status: -1, tipoFactor: 'Tasa' }] },
+    { art_id: '4', preCompraProm: '-1.000', precioCompra: '5.000', impuestos: [] },
+  ];
+  const fuente = { tamano: 100, validar: async () => {},
+    diagnosticoCostos: async n => { limites.push(n); return { costos: { columnas: ['articulo.preCompraProm', 'articulo.precioCompra'], faltantes: [] },
+      impuestos: { columnas: ['articuloimpuesto.art_id'], faltantes: [] }, muestra }; } };
+  for (const k of ['tope', 'clientes', 'ventas', 'historial', 'porIds', 'existencias', 'verificar']) fuente[k] = async () => assert.fail(`No debe leer ${k}`);
+  await main(['--verificar-costos'], { configPath: archivo, eco: () => {}, conectar: async () => ({ end: async () => {} }),
+    crearFuente: async () => fuente, imprimir: x => impresas.push(x), esperar: async () => {},
+    fetch: async () => assert.fail('No debe enviar') });
+  const texto = impresas.join('\n');
+  assert.deepEqual(limites, [20]);
+  for (const prohibido of ['150.123', '170.555', '98.765', 'clave-secreta-mysql', 'llave-secreta-agente']) {
+    assert.equal(texto.includes(prohibido), false, prohibido);
+  }
+  assert.match(texto, /Columnas de costo: disponibles/);
+  assert.match(texto, /Columnas de impuesto: disponibles/);
+  assert.match(texto, /IVA confirmado:/);
+  assert.match(texto, /promedio positivo: 1/);
+  assert.match(texto, /ultima compra: 1/i);
+  assert.match(texto, /sin costo \(cero o vac[ií]o\): 1/);
+  assert.match(texto, /formato inv[aá]lido: 1/);
+  assert.match(texto, /impuesto vigente: 2/);
+  assert.match(texto, /16, 8/);
+  await assert.rejects(fs.stat(estadoRuta), /ENOENT/, 'no crea ni avanza el estado');
+  await assert.rejects(main(['--verificar-costos', '--verificar'], { configPath: archivo, eco: () => {} }), /CONFIGURACION_INVALIDA/);
+});
+test('--verificar-costos: sin columnas lo dice y separa columnas de IVA confirmado', async t => {
+  const { main } = require('./index');
+  const dir = await carpeta(t);
+  const archivo = path.join(dir, 'config.json');
+  await fs.writeFile(archivo, JSON.stringify({ mysql: { host: 'localhost', database: 'sicar', password: 'p' }, llave: 'k',
+    estado: path.join(dir, 'estado.json') }));
+  const impresas = [];
+  const fuente = { tamano: 100, validar: async () => {}, diagnosticoCostos: async () => ({
+    costos: { columnas: [], faltantes: ['articulo.preCompraProm'] }, impuestos: { columnas: [], faltantes: ['impuesto.tras'] },
+    muestra: [{ art_id: '1', impuestos: null }] }) };
+  await main(['--verificar-costos'], { configPath: archivo, eco: () => {}, conectar: async () => ({ end: async () => {} }),
+    crearFuente: async () => fuente, imprimir: x => impresas.push(x), esperar: async () => {} });
+  const texto = impresas.join('\n');
+  assert.match(texto, /Columnas de costo: FALTAN \["articulo.preCompraProm"\]/);
+  assert.match(texto, /Columnas de impuesto: FALTAN \["impuesto.tras"\]/);
+  assert.match(texto, /IVA confirmado: NO/);
+});

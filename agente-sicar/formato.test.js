@@ -473,3 +473,68 @@ test('compras: cancelada con fecha de historial invalida se manda cancelada con 
     assert.equal(r.compra.cancelada_en, null);
   }
 });
+
+// ---- Tarea 10 (plan 2026-12-04): costo original de SICAR, tal cual (sin IVA), con sus impuestos como evidencia ----
+const { costoSeguro, seleccionarCosto, huellaCosto } = require('./formato');
+const iva = { imp_id: '1', tasa: '16.000000', tras: 1, status: 1, tipoFactor: 'Tasa' };
+test('costo: decimales de SICAR viajan como texto tal cual, sin float, con sus impuestos', () => {
+  const { costo, aviso } = costoSeguro({ art_id: '8', preCompraProm: '150.123', precioCompra: '0.000', impuestos: [iva] }, true);
+  assert.equal(aviso, null);
+  assert.deepEqual(costo, { estado: 'disponible', pre_compra_prom: '150.123', precio_compra: '0.000',
+    impuestos: [{ imp_id: '1', tasa: '16.000000', tras: 1, status: 1, tipo_factor: 'Tasa' }] });
+  const grande = costoSeguro({ art_id: '8', preCompraProm: '12345678901234567.123', precioCompra: null, impuestos: [] }, true).costo;
+  assert.equal(grande.pre_compra_prom, '12345678901234567.123', 'no pierde precision');
+  assert.equal(grande.precio_compra, null);
+  assert.deepEqual(grande.impuestos, [], 'sin impuestos asignados: lista vacia, no null');
+});
+test('costo: sin columnas confirmadas sale sin_columnas y sin importes', () => {
+  assert.deepEqual(costoSeguro({ art_id: '8', existencia: '1.0000' }, false).costo,
+    { estado: 'sin_columnas', pre_compra_prom: null, precio_compra: null, impuestos: null });
+});
+test('costo: negativo, exponente, numero o texto raro dan costo invalido sin importes; la existencia no se toca', () => {
+  for (const malo of ['-1.000', '1e3', 150.5, '1,000.00', 'abc', '', ' 1.000', '01.5', '1.0000000000000']) {
+    const { costo, aviso } = costoSeguro({ art_id: '8', preCompraProm: malo, precioCompra: '10.000', impuestos: [iva] }, true);
+    assert.equal(costo.estado, 'invalido', String(malo));
+    assert.equal(costo.pre_compra_prom, null);
+    assert.equal(costo.precio_compra, null);
+    assert.deepEqual(aviso, { art_id: '8', codigo: 'COSTO_INVALIDO' });
+  }
+});
+test('costo: impuestos raros no tumban el costo: la lista sale null y avisa', () => {
+  const casos = [[{ ...iva, imp_id: '0' }], [{ ...iva, tasa: '1000.000000' }], [{ ...iva, tras: 2 }], [{ ...iva, status: 'x' }],
+    [{ ...iva, tipoFactor: 'X'.repeat(21) }], Array.from({ length: 9 }, (_, i) => ({ ...iva, imp_id: String(i + 1) })), [{ ...iva, tasa: 16 }]];
+  for (const impuestos of casos) {
+    const { costo, aviso } = costoSeguro({ art_id: '8', preCompraProm: '10.000', precioCompra: '10.000', impuestos }, true);
+    assert.equal(costo.estado, 'disponible');
+    assert.equal(costo.impuestos, null);
+    assert.deepEqual(aviso, { art_id: '8', codigo: 'IMPUESTOS_INVALIDOS' });
+  }
+  const tablas = costoSeguro({ art_id: '8', preCompraProm: '10.000', precioCompra: '10.000', impuestos: null }, true);
+  assert.equal(tablas.costo.impuestos, null, 'tablas de impuesto no legibles: null');
+  assert.equal(tablas.aviso, null);
+});
+test('costo: impuestos repetidos cuentan una vez; tras y status de MySQL como texto o bit se normalizan', () => {
+  const bit = Buffer.from([1]);
+  const { costo } = costoSeguro({ art_id: '8', preCompraProm: '1.000', precioCompra: '1.000',
+    impuestos: [{ ...iva, tras: '1', status: '-1', tipoFactor: null }, iva, { ...iva, imp_id: '6', tasa: '8.000000', tras: bit }] }, true);
+  assert.deepEqual(costo.impuestos, [{ imp_id: '1', tasa: '16.000000', tras: 1, status: -1, tipo_factor: null },
+    { imp_id: '6', tasa: '8.000000', tras: 1, status: 1, tipo_factor: 'Tasa' }]);
+});
+test('seleccionarCosto: promedio positivo primero aunque la ultima compra difiera; si no, ultima compra; cero es faltante', () => {
+  assert.equal(seleccionarCosto({ preCompraProm: '150.500', precioCompra: '170.000' }), 'preCompraProm');
+  assert.equal(seleccionarCosto({ preCompraProm: '0.000', precioCompra: '170.000' }), 'precioCompra');
+  assert.equal(seleccionarCosto({ preCompraProm: null, precioCompra: '0.001' }), 'precioCompra');
+  assert.equal(seleccionarCosto({ preCompraProm: '0.000', precioCompra: '0.000' }), null);
+  assert.equal(seleccionarCosto({ preCompraProm: '-5.000', precioCompra: 'x' }), null);
+});
+test('huellaCosto: cambia con importe, impuesto o estado; no con el orden de los impuestos', () => {
+  const base = { estado: 'disponible', pre_compra_prom: '1.000', precio_compra: '2.000',
+    impuestos: [{ imp_id: '1', tasa: '16', tras: 1, status: 1, tipo_factor: 'Tasa' }, { imp_id: '6', tasa: '8', tras: 1, status: 1, tipo_factor: 'Tasa' }] };
+  const h = huellaCosto(base);
+  assert.match(h, /^[0-9a-f]{16}$/);
+  assert.equal(huellaCosto({ ...base, impuestos: [...base.impuestos].reverse() }), h);
+  assert.notEqual(huellaCosto({ ...base, pre_compra_prom: '1.001' }), h);
+  assert.notEqual(huellaCosto({ ...base, impuestos: [base.impuestos[0]] }), h);
+  assert.notEqual(huellaCosto({ ...base, impuestos: null }), huellaCosto({ ...base, impuestos: [] }));
+  assert.notEqual(huellaCosto({ ...base, estado: 'invalido', pre_compra_prom: null, precio_compra: null }), h);
+});
