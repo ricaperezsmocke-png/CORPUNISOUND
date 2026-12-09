@@ -720,7 +720,7 @@ function crearRepositorioSicar(sqlite, { clientesNativos, alGuardarCompras } = {
     }
     observarExistencias(sqlite, sucursalId, lote.existencias, actualizado_en);
     // Costo y confirmación de cantidad en la misma transacción: o entra el lote completo o nada.
-    inventario.aplicarExistencias({ sucursalId, lote, recibidoEn: actualizado_en });
+    const { aviso: avisoInventario } = inventario.aplicarExistencias({ sucursalId, lote, recibidoEn: actualizado_en });
     for (const c of lote.cortes || []) {
       const ids = { sucursal_id: sucursalId, cor_id: c.cor_id };
       sentencias.corte.run({ ...ids, caj_id: c.caj_id, fecha_local: c.fecha_local, usu_id: c.usu_id, actualizado_en,
@@ -788,6 +788,8 @@ function crearRepositorioSicar(sqlite, { clientesNativos, alGuardarCompras } = {
         ...(lote.traspasos_omitidos !== undefined ? { traspasos_omitidos: lote.traspasos_omitidos.length } : {}) }, rechazados: 0,
       ...(descartados.clientes || descartados.ventas ? { descartados } : {}),
       next_sequence: (BigInt(lote.sequence) + 1n).toString(), received_at: new Date().toISOString(),
+      // RELOJ_TIENDA_ADELANTADO / VUELTA_ANTERIOR_IGNORADA: el lote entró, pero su marcador de vuelta completa no.
+      ...(avisoInventario ? { aviso_inventario: avisoInventario } : {}),
     };
     sentencias.envio.run(sucursalId, lote.batch_id, lote.sequence, hash, JSON.stringify(recibo),
       recibo.aceptados.clientes, recibo.aceptados.ventas, recibo.received_at);

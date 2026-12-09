@@ -60,13 +60,22 @@ const COLUMNAS_RECORRIDO = Object.freeze([['recorrido_iniciado_en', 'TEXT'], ['r
 const COLUMNAS_BAJA = Object.freeze([['baja', 'INTEGER NOT NULL DEFAULT 0 CHECK (baja IN (0, 1))'], ['previo_capturado_en', 'TEXT']]);
 
 /**
- * Una vuelta solo reemplaza a la guardada si EMPIEZA DESPUÉS (re-revisión 2026-12-09). Su antigüedad queda anclada a la
- * primera recepción de ese iniciado_en: reenviar el mismo marcador no la rejuvenece, y uno con inicio anterior (lote
- * atrasado) se ignora sin rechazar el lote, para no frenar ventas y cortes de la tienda. Ambas fechas van en UTC
- * normalizado (toISOString), así que compararlas como texto es compararlas en el tiempo.
+ * ¿Se registra esta vuelta? (revisiones 2026-12-09). Nunca se rechaza el lote por el marcador: congelaría ventas y cortes.
+ * - Inicio más de 10 min después de la hora del SERVIDOR: reloj de la PC adelantado; no se registra y el recibo lo avisa.
+ * - Mismo inicio que la guardada: nada cambia (la antigüedad queda anclada a su primera recepción; no se rejuvenece).
+ * - Inicio anterior a la guardada: lote atrasado; no se registra y el recibo lo avisa. Excepción: si la guardada "empieza
+ *   en el futuro" (aceptada antes de esta regla con el reloj adelantado), la primera vuelta honesta la reemplaza.
  */
-const VUELTA_NUEVA = `(excluded.recorrido_recibido_en IS NOT NULL
-  AND (recorrido_iniciado_en IS NULL OR recorrido_recibido_en IS NULL OR excluded.recorrido_iniciado_en > recorrido_iniciado_en))`;
+const TOLERANCIA_RELOJ_MS = 10 * 60 * 1000;
+function decidirVuelta(recorrido, guardada, recibidoEn) {
+  const limite = Date.parse(recibidoEn) + TOLERANCIA_RELOJ_MS;
+  const inicio = Date.parse(recorrido.iniciado_en);
+  if (!(inicio <= limite)) return { registrar: false, aviso: 'RELOJ_TIENDA_ADELANTADO' };
+  const previa = guardada?.recorrido_iniciado_en && guardada?.recorrido_recibido_en ? Date.parse(guardada.recorrido_iniciado_en) : NaN;
+  if (!Number.isFinite(previa) || previa > limite || inicio > previa) return { registrar: true, aviso: null };
+  if (inicio === previa) return { registrar: false, aviso: null };
+  return { registrar: false, aviso: 'VUELTA_ANTERIOR_IGNORADA' };
+}
 
 function migrarInventario(sqlite) {
   sqlite.exec(ESQUEMA_INVENTARIO);
@@ -87,6 +96,9 @@ function impuestosCanonicos(impuestos) {
   return JSON.stringify(orden.map(i => ({ imp_id: i.imp_id, tasa: i.tasa, tras: i.tras, status: i.status,
     tipo_factor: i.tipo_factor ?? null })));
 }
+
+// Solo llega recorrido_recibido_en cuando decidirVuelta ya resolvió registrar la vuelta.
+const REGISTRA = 'excluded.recorrido_recibido_en IS NOT NULL';
 
 function crearRepositorioInventario(sqlite) {
   migrarInventario(sqlite);
@@ -115,9 +127,11 @@ function crearRepositorioInventario(sqlite) {
         version=COALESCE(excluded.version, version),
         version_recibida_en=COALESCE(excluded.version_recibida_en, version_recibida_en),
         costos_recibidos_en=COALESCE(excluded.costos_recibidos_en, costos_recibidos_en),
-        recorrido_iniciado_en=CASE WHEN ${VUELTA_NUEVA} THEN excluded.recorrido_iniciado_en ELSE recorrido_iniciado_en END,
-        recorrido_articulos=CASE WHEN ${VUELTA_NUEVA} THEN excluded.recorrido_articulos ELSE recorrido_articulos END,
-        recorrido_recibido_en=CASE WHEN ${VUELTA_NUEVA} THEN excluded.recorrido_recibido_en ELSE recorrido_recibido_en END`),
+        recorrido_iniciado_en=CASE WHEN ${REGISTRA} THEN excluded.recorrido_iniciado_en ELSE recorrido_iniciado_en END,
+        recorrido_articulos=CASE WHEN ${REGISTRA} THEN excluded.recorrido_articulos ELSE recorrido_articulos END,
+        recorrido_recibido_en=CASE WHEN ${REGISTRA} THEN excluded.recorrido_recibido_en ELSE recorrido_recibido_en END`),
+    vueltaGuardada: sqlite.prepare(`SELECT recorrido_iniciado_en, recorrido_recibido_en FROM sicar_inventario_agentes
+      WHERE sucursal_id = ?`),
     base: sqlite.prepare(`SELECT e.sucursal_id, e.art_id, e.existencia_diezmilesimas, e.actualizado_en,
         a.clave, a.descripcion, a.departamento, (a.art_id IS NOT NULL) AS en_catalogo,
         c.estado AS costo_estado, c.pre_compra_prom, c.precio_compra, c.impuestos,
@@ -194,13 +208,17 @@ function crearRepositorioInventario(sqlite) {
     }
     const version = lote.inventario_agente?.version ?? null;
     // El marcador ya viene validado (sicarIngesta): se guarda normalizado a UTC; sin marcador, la vuelta anterior queda igual.
-    const recorrido = lote.inventario_agente?.recorrido_completo ?? null;
+    const marcador = lote.inventario_agente?.recorrido_completo ?? null;
+    const decision = marcador ? decidirVuelta(marcador, s.vueltaGuardada.get(sucursalId), recibidoEn) : null;
+    const recorrido = decision?.registrar ? marcador : null;
     if (version || conCosto || recorrido) {
       s.agente.run({ sucursal_id: sucursalId, version, version_recibida_en: version ? recibidoEn : null,
         costos_recibidos_en: conCosto ? recibidoEn : null,
         recorrido_iniciado_en: recorrido ? new Date(recorrido.iniciado_en).toISOString() : null,
         recorrido_articulos: recorrido ? recorrido.articulos : null, recorrido_recibido_en: recorrido ? recibidoEn : null });
     }
+    // Constancia para el recibo del lote: un marcador no registrado nunca es silencioso.
+    return { aviso: decision?.aviso ?? null };
   }
 
   function leerBaseInventario(sucursalId = null) {
