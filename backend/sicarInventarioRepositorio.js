@@ -55,6 +55,15 @@ const TABLAS_INVENTARIO = Object.freeze(['sicar_inventario_costos', 'sicar_inven
 const COLUMNAS_RECORRIDO = Object.freeze([['recorrido_iniciado_en', 'TEXT'], ['recorrido_articulos', 'INTEGER'],
   ['recorrido_recibido_en', 'TEXT']]);
 
+/**
+ * Una vuelta solo reemplaza a la guardada si EMPIEZA DESPUÉS (re-revisión 2026-12-09). Su antigüedad queda anclada a la
+ * primera recepción de ese iniciado_en: reenviar el mismo marcador no la rejuvenece, y uno con inicio anterior (lote
+ * atrasado) se ignora sin rechazar el lote, para no frenar ventas y cortes de la tienda. Ambas fechas van en UTC
+ * normalizado (toISOString), así que compararlas como texto es compararlas en el tiempo.
+ */
+const VUELTA_NUEVA = `(excluded.recorrido_recibido_en IS NOT NULL
+  AND (recorrido_iniciado_en IS NULL OR recorrido_recibido_en IS NULL OR excluded.recorrido_iniciado_en > recorrido_iniciado_en))`;
+
 function migrarInventario(sqlite) {
   sqlite.exec(ESQUEMA_INVENTARIO);
   const existentes = sqlite.pragma('table_info(sicar_inventario_agentes)').map(c => c.name);
@@ -93,11 +102,9 @@ function crearRepositorioInventario(sqlite) {
         version=COALESCE(excluded.version, version),
         version_recibida_en=COALESCE(excluded.version_recibida_en, version_recibida_en),
         costos_recibidos_en=COALESCE(excluded.costos_recibidos_en, costos_recibidos_en),
-        recorrido_iniciado_en=CASE WHEN excluded.recorrido_recibido_en IS NULL THEN recorrido_iniciado_en
-          ELSE excluded.recorrido_iniciado_en END,
-        recorrido_articulos=CASE WHEN excluded.recorrido_recibido_en IS NULL THEN recorrido_articulos
-          ELSE excluded.recorrido_articulos END,
-        recorrido_recibido_en=COALESCE(excluded.recorrido_recibido_en, recorrido_recibido_en)`),
+        recorrido_iniciado_en=CASE WHEN ${VUELTA_NUEVA} THEN excluded.recorrido_iniciado_en ELSE recorrido_iniciado_en END,
+        recorrido_articulos=CASE WHEN ${VUELTA_NUEVA} THEN excluded.recorrido_articulos ELSE recorrido_articulos END,
+        recorrido_recibido_en=CASE WHEN ${VUELTA_NUEVA} THEN excluded.recorrido_recibido_en ELSE recorrido_recibido_en END`),
     base: sqlite.prepare(`SELECT e.sucursal_id, e.art_id, e.existencia_diezmilesimas, e.actualizado_en,
         a.clave, a.descripcion, a.departamento, (a.art_id IS NOT NULL) AS en_catalogo,
         c.estado AS costo_estado, c.pre_compra_prom, c.precio_compra, c.impuestos,

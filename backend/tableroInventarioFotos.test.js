@@ -256,3 +256,47 @@ test('recorrido: el lote del agente 1.0.0 sin marcador se acepta y la tienda que
   assert.equal(oco.estado, 'pendiente');
   assert.ok(oco.motivos.includes('recorrido_incompleto'));
 });
+
+// Re-revisión 2026-12-09, hallazgo 1: la antigüedad de una vuelta se ancla a la PRIMERA recepción de ese iniciado_en.
+const agenteUno = sqlite => sqlite.prepare(`SELECT recorrido_iniciado_en, recorrido_articulos, recorrido_recibido_en
+  FROM sicar_inventario_agentes WHERE sucursal_id=1`).get();
+const estadoOco = (repo, ahora) => resumenDe(repo, ahora).tiendas.find(x => x.sucursal_id === 1);
+
+test('recorrido: reenviar el mismo marcador no rejuvenece una vuelta vencida (reloj de tienda 3 días adelantado)', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-29T10:00:00.000Z') });
+  const { sqlite, repo, capturar } = prepararDB(t);
+  const marcador = { iniciado_en: '2026-12-02T09:30:00.000Z', articulos: 1 }; // reloj de la PC: 3 días adelante
+  vuelta(repo, 1, '1', [existencia('7', '1.0000')], '2026-12-02T10:00:00.000Z', marcador);
+  assert.equal(estadoOco(repo, '2026-11-29T10:05:00.000Z').estado, 'valuado');
+  const original = agenteUno(sqlite);
+  assert.equal(original.recorrido_recibido_en, '2026-11-29T10:00:00.000Z');
+  t.mock.timers.tick(37 * 3600 * 1000); // 2026-11-30T23:00Z, 17:00 del 30 en Chiapas
+  assert.equal(estadoOco(repo, '2026-11-30T23:00:00.000Z').estado, 'pendiente', 'a las 37 h la vuelta venció');
+  // El mismo marcador en otro lote (otro batch_id, siguiente secuencia), con la fila reconfirmada y luego sin filas.
+  vuelta(repo, 1, '2', [existencia('7', '1.0000')], '2026-12-03T09:00:00.000Z', marcador);
+  vuelta(repo, 1, '3', [], '2026-12-03T09:10:00.000Z', marcador);
+  assert.deepEqual(agenteUno(sqlite), original, 'mismo iniciado_en: no renueva recepción ni conteo');
+  const oco = estadoOco(repo, '2026-11-30T23:05:00.000Z');
+  assert.equal(oco.estado, 'pendiente');
+  assert.equal(oco.total_centavos, null);
+  capturar('2026-11-30T23:05:00.000Z');
+  const foto = sqlite.prepare("SELECT fecha, estado, total_centavos FROM sicar_inventario_fotos WHERE sucursal_id=1").get();
+  assert.deepEqual(foto, { fecha: '2026-11-30', estado: 'pendiente', total_centavos: null }, 'la foto del 30 no queda definitiva');
+});
+
+test('recorrido: un marcador con inicio anterior al guardado se ignora; uno posterior es una vuelta nueva', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-04T15:00:00.000Z') });
+  const { sqlite, repo } = prepararDB(t);
+  vuelta(repo, 1, '1', [existencia('7', '1.0000')], '2026-12-04T15:00:00.000Z', { iniciado_en: '2026-12-04T14:00:00.000Z', articulos: 1 });
+  const guardado = agenteUno(sqlite);
+  t.mock.timers.tick(3600 * 1000);
+  // Lote atrasado con una vuelta vieja: sus existencias sí se aplican, su marcador no.
+  vuelta(repo, 1, '2', [existencia('8', '2.0000')], '2026-12-04T16:00:00.000Z', { iniciado_en: '2026-12-04T13:00:00.000Z', articulos: 9 });
+  assert.deepEqual(agenteUno(sqlite), guardado);
+  assert.equal(repo.estado(1).siguiente_secuencia, '3', 'el lote no se rechaza: las ventas de la tienda no se frenan');
+  assert.equal(sqlite.prepare("SELECT count(*) n FROM sicar_existencias WHERE art_id='8'").get().n, 1);
+  vuelta(repo, 1, '3', [existencia('7', '1.0000'), existencia('8', '2.0000')], '2026-12-04T16:10:00.000Z',
+    { iniciado_en: '2026-12-04T16:05:00.000Z', articulos: 2 });
+  assert.deepEqual(agenteUno(sqlite), { recorrido_iniciado_en: '2026-12-04T16:05:00.000Z', recorrido_articulos: 2,
+    recorrido_recibido_en: '2026-12-04T16:00:00.000Z' });
+});
