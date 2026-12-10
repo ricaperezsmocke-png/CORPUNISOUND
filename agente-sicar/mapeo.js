@@ -22,6 +22,18 @@ const COLUMNAS_EXISTENCIAS = { articulo: ['art_id', 'existencia', 'status', 'ser
 const DESDE_EXISTENCIAS = 'FROM `articulo` a WHERE a.`status` = 1 AND a.`servicio` = 0';
 const LEER_EXISTENCIAS = 'SELECT a.`art_id`, a.`existencia` FROM `articulo` a WHERE a.`art_id` > ? AND a.`status` = 1 AND '
   + 'a.`servicio` = 0 ORDER BY a.`art_id` LIMIT ?';
+// Costo original por artículo (agente 1.1.0, plan 2026-12-04 tarea 10). Confirmado en Innotec (SICAR 4.0): DECIMAL(20,3)
+// sin IVA. Opcional: si falta una columna se manda estado sin_columnas y las existencias, ventas y cortes siguen.
+const COLUMNAS_COSTOS = { articulo: ['preCompraProm', 'precioCompra'] };
+const LEER_EXISTENCIAS_COSTO = 'SELECT a.`art_id`, a.`existencia`, a.`preCompraProm`, a.`precioCompra` FROM `articulo` a '
+  + 'WHERE a.`art_id` > ? AND a.`status` = 1 AND a.`servicio` = 0 ORDER BY a.`art_id` LIMIT ?';
+// Impuestos asignados: articuloimpuesto(art_id, imp_id) -> impuesto. articulo.imp_id viene en NULL: no se usa. Se mandan
+// todas las filas (también borradas o retenidas); el servidor aplica la regla fiscal.
+const COLUMNAS_IMPUESTOS = { articuloimpuesto: ['art_id', 'imp_id'], impuesto: ['imp_id', 'impuesto', 'tras', 'status', 'tipoFactor'] };
+const leerImpuestos = (leer, ids) => leer('SELECT ai.`art_id`, i.`imp_id`, i.`impuesto` AS tasa, i.`tras`, i.`status`, i.`tipoFactor` '
+  + `FROM \`articuloimpuesto\` ai JOIN \`impuesto\` i ON i.\`imp_id\` = ai.\`imp_id\` WHERE ai.\`art_id\` IN (${ids.map(() => '?').join(', ')}) `
+  + 'ORDER BY ai.`art_id`, i.`imp_id`', ids);
+const MAXIMO_DIAGNOSTICO_COSTOS = 20;
 // Cortes de caja (plan E2, 2026-10-23). Confirmado en Ocosingo: un solo renglón de historial (tabla CorteCaja,
 // movimiento 0, id = cor_id) por corte, con el usu_id de quien lo cerró; venta.rcc_id → resumencortecaja.cor_id. Nunca se
 // lee la tabla usuario: solo usu_id. Opcionales: si falta una columna, se sigue con todo lo demás y no se mandan.
@@ -85,6 +97,26 @@ function crearFuente(lector, config = {}) {
   let columnasTraspasos = [];
   let comprasFaltantes = null;
   let columnasCompras = [];
+  let costosFaltantes = null;
+  let impuestosFaltantes = null;
+  const costosListos = () => Array.isArray(costosFaltantes) && !costosFaltantes.length && !existenciasFaltantes.length;
+  const impuestosListos = () => Array.isArray(impuestosFaltantes) && !impuestosFaltantes.length;
+  // Impuestos de una página de artículos, en la misma transacción. Si la lectura falla, la página sale con impuestos null:
+  // el costo es opcional y nunca tumba la fuente.
+  async function conImpuestos(leer, filas) {
+    if (!filas.length) return filas;
+    let impuestos = null;
+    if (impuestosListos()) {
+      try { impuestos = await leerImpuestos(leer, filas.map(f => String(f.art_id))); } catch { impuestos = null; }
+    }
+    const porArticulo = new Map();
+    for (const i of impuestos || []) {
+      const clave = String(i.art_id);
+      if (!porArticulo.has(clave)) porArticulo.set(clave, []);
+      porArticulo.get(clave).push({ imp_id: i.imp_id, tasa: i.tasa, tras: i.tras, status: i.status, tipoFactor: i.tipoFactor });
+    }
+    return filas.map(f => ({ ...f, impuestos: impuestos === null ? null : porArticulo.get(String(f.art_id)) || [] }));
+  }
   // Filas chicas: cinco veces la página normal (100 → 500, lo que cabe en un lote); baja si SICAR se pone lento.
   const paginaExistencias = limite => Math.min(limite, lector.tamano * 5);
   const [tablaProveedor] = Object.keys(COLUMNAS_PROVEEDORES);
@@ -168,10 +200,49 @@ function crearFuente(lector, config = {}) {
       [cursor, Math.min(limite, lector.tamano * 5)]));
     },
     get existenciasDisponibles() { return Array.isArray(existenciasFaltantes) && !existenciasFaltantes.length; },
-    async existencias(cursor, limite) {
+    get costosDisponibles() { return costosListos(); },
+    get impuestosDisponibles() { return impuestosListos(); },
+    // Con { costos: true } (servidor con inventario_costos_v1) y columnas confirmadas, cada fila trae además preCompraProm,
+    // precioCompra e impuestos. Sin eso, la lectura es exactamente la de 1.0.0.
+    async existencias(cursor, limite, { costos = false } = {}) {
       comprobar();
       if (existenciasFaltantes.length) throw new Error('EXISTENCIAS_NO_DISPONIBLES');
-      return lector.pagina(leer => leer(LEER_EXISTENCIAS, [cursor, paginaExistencias(limite)]));
+      if (!costos || !costosListos()) return lector.pagina(leer => leer(LEER_EXISTENCIAS, [cursor, paginaExistencias(limite)]));
+      return lector.pagina(async leer => conImpuestos(leer, await leer(LEER_EXISTENCIAS_COSTO, [cursor, paginaExistencias(limite)])));
+    },
+    // Recomprobación de bajas (revisión 2026-12-10): de estos art_id, cuáles siguen vigentes AHORA. Solo lectura, en páginas
+    // de 500 con LIMIT. Un artículo reactivado mientras el cursor ya había pasado su número no debe mandarse como baja.
+    async existenciasIds(ids) {
+      comprobar();
+      if (existenciasFaltantes.length) throw new Error('EXISTENCIAS_NO_DISPONIBLES');
+      const vigentes = [];
+      for (let i = 0; i < ids.length; i += 500) {
+        const parte = ids.slice(i, i + 500);
+        vigentes.push(...await lector.pagina(leer => leer('SELECT a.`art_id`, a.`existencia` FROM `articulo` a '
+          + `WHERE a.\`art_id\` IN (${huecos(parte)}) AND a.\`status\` = 1 AND a.\`servicio\` = 0 ORDER BY a.\`art_id\` LIMIT ?`,
+        [...parte, parte.length])));
+      }
+      return vigentes;
+    },
+    // --verificar-costos: qué columnas hay y una muestra de a lo más 20 artículos (con existencia, si se puede filtrar).
+    // Solo lectura de catálogo: no toca ventas, historial ni compras, y no avanza ningún estado.
+    async diagnosticoCostos(limite) {
+      comprobar();
+      const n = Math.max(1, Math.min(Number(limite) || MAXIMO_DIAGNOSTICO_COSTOS, MAXIMO_DIAGNOSTICO_COSTOS));
+      const requeridas = tablas => Object.entries(tablas).flatMap(([tabla, campos]) => campos.map(c => `${tabla}.${c}`));
+      const costos = { columnas: requeridas(COLUMNAS_COSTOS).filter(c => !costosFaltantes.includes(c)), faltantes: [...costosFaltantes] };
+      const impuestos = { columnas: requeridas(COLUMNAS_IMPUESTOS).filter(c => !impuestosFaltantes.includes(c)),
+        faltantes: [...impuestosFaltantes] };
+      const conCosto = !costosFaltantes.length;
+      const campos = conCosto ? 'a.`art_id`, a.`preCompraProm`, a.`precioCompra`' : 'a.`art_id`';
+      const muestra = await lector.pagina(async leer => {
+        const filas = existenciasFaltantes.length
+          ? await leer(`SELECT ${campos} FROM \`articulo\` a ORDER BY a.\`art_id\` DESC LIMIT ?`, [n])
+          : await leer(`SELECT ${campos} FROM \`articulo\` a WHERE a.\`status\` = 1 AND a.\`servicio\` = 0 AND a.\`existencia\` > ? `
+            + 'ORDER BY a.`art_id` DESC LIMIT ?', [0, n]);
+        return conImpuestos(leer, filas.slice(0, n));
+      });
+      return { costos, impuestos, muestra };
     },
     get cortesDisponibles() { return Array.isArray(cortesFaltantes) && !cortesFaltantes.length; },
     // Una sola página (misma transacción): los cortes y, para esos cor_id, sus formas de pago, quién lo cerró y las ventas
@@ -274,6 +345,10 @@ function crearFuente(lector, config = {}) {
         columnasCompras = requeridasCompras.filter(c => presentes.has(c));
         if (presentes.has('detallec.factor')) columnasCompras.push('detallec.factor');
         comprasFaltantes = requeridasCompras.filter(c => !presentes.has(c));
+        const faltan = tablas => Object.entries(tablas).flatMap(([tabla, campos]) => campos.map(c => `${tabla}.${c}`))
+          .filter(c => !presentes.has(c));
+        costosFaltantes = faltan(COLUMNAS_COSTOS);
+        impuestosFaltantes = faltan(COLUMNAS_IMPUESTOS);
         validado = true;
       });
     },

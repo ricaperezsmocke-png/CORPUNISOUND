@@ -651,3 +651,147 @@ test('compras: historial ordenado por fecha pasa seguridad SQL', async () => {
   assert.match(consulta.sql, /ORDER BY h\.`fecha`$/);
   assert.doesNotThrow(() => validarSQL(consulta.sql));
 });
+
+// ---- Tarea 10 (plan 2026-12-04): costo original y su diagnostico ----
+const consultaExistenciasCosto = 'SELECT a.`art_id`, a.`existencia`, a.`preCompraProm`, a.`precioCompra` FROM `articulo` a '
+  + 'WHERE a.`art_id` > ? AND a.`status` = 1 AND a.`servicio` = 0 ORDER BY a.`art_id` LIMIT ?';
+function prepararCostos({ sin = [], filas, impuestos, fallaImpuestos = false } = {}) {
+  const consultas = [];
+  filas ??= [{ art_id: '8', existencia: '3.0000', preCompraProm: '150.123', precioCompra: '170.000' },
+    { art_id: '9', existencia: '1.0000', preCompraProm: '0.000', precioCompra: '0.000' }];
+  impuestos ??= [{ art_id: '8', imp_id: '1', tasa: '16.000000', tras: 1, status: 1, tipoFactor: 'Tasa' }];
+  const tablas = { ...columnas, articulo: 'art_id clave existencia status servicio preCompraProm precioCompra imp_id',
+    articuloimpuesto: 'art_id imp_id', impuesto: 'imp_id nombre impuesto tras status tipoFactor aplicarIVA' };
+  const leer = async (sql, parametros) => {
+    validarSQL(sql);
+    consultas.push({ sql, parametros });
+    if (sql.includes('INFORMATION_SCHEMA.COLUMNS')) {
+      return Object.entries(tablas).flatMap(([TABLE_NAME, campos]) => campos.split(' ')
+        .filter(c => !sin.includes(`${TABLE_NAME}.${c}`)).map(COLUMN_NAME => ({ TABLE_NAME, COLUMN_NAME })));
+    }
+    if (sql.startsWith('SHOW INDEX')) return [{ Key_name: 'PRIMARY', Seq_in_index: 1, Column_name: 'linea_id' }];
+    if (sql.includes('FROM `articuloimpuesto`')) {
+      if (fallaImpuestos) throw new Error('ER_NO_SUCH_TABLE');
+      return impuestos.filter(i => parametros.includes(i.art_id));
+    }
+    if (sql.includes('MAX(')) return [{ tope: '0' }];
+    if (sql.includes('FROM `articulo` a WHERE a.`art_id` > ?')) {
+      // Como MySQL: solo las columnas pedidas.
+      const pedidas = f => (sql.includes('preCompraProm') ? f : { art_id: f.art_id, existencia: f.existencia });
+      return filas.filter(f => BigInt(f.art_id) > BigInt(parametros[0])).slice(0, parametros[1]).map(pedidas);
+    }
+    const solo = f => (sql.includes('preCompraProm') ? { art_id: f.art_id, preCompraProm: f.preCompraProm, precioCompra: f.precioCompra }
+      : { art_id: f.art_id });
+    if (sql.includes('FROM `articulo` a WHERE a.`status` = 1 AND a.`servicio` = 0 AND a.`existencia` > ?')) {
+      return filas.slice(0, parametros[1]).map(solo);
+    }
+    if (sql.includes('FROM `articulo` a ORDER BY')) return filas.slice(0, parametros[0]).map(solo);
+    return [];
+  };
+  return { fuente: crearFuente({ pagina: fn => fn(leer), tamano: 100 }, {}), consultas };
+}
+test('costos: INFORMATION_SCHEMA confirma columnas; solo con ellas y pedidas se leen costo e impuestos', async () => {
+  const { fuente, consultas } = prepararCostos();
+  await fuente.validar();
+  assert.equal(fuente.costosDisponibles, true);
+  assert.equal(fuente.impuestosDisponibles, true);
+  assert.deepEqual(await fuente.existencias('0', 500), [{ art_id: '8', existencia: '3.0000' }, { art_id: '9', existencia: '1.0000' }],
+    'sin pedir costos (servidor viejo) la lectura es la de siempre');
+  assert.ok(consultas.filter(q => q.sql.includes('FROM `articulo` a WHERE a.`art_id`')).every(q => q.sql === consultaExistencias));
+  assert.equal(consultas.some(q => q.sql.includes('articuloimpuesto')), false);
+  const conCosto = await fuente.existencias('0', 500, { costos: true });
+  assert.equal(consultas.filter(q => q.sql.includes('`articulo` a WHERE a.`art_id`')).at(-1).sql, consultaExistenciasCosto);
+  const q = consultas.at(-1);
+  assert.equal(q.sql, 'SELECT ai.`art_id`, i.`imp_id`, i.`impuesto` AS tasa, i.`tras`, i.`status`, i.`tipoFactor` '
+    + 'FROM `articuloimpuesto` ai JOIN `impuesto` i ON i.`imp_id` = ai.`imp_id` WHERE ai.`art_id` IN (?, ?) ORDER BY ai.`art_id`, i.`imp_id`');
+  assert.deepEqual(q.parametros, ['8', '9']);
+  assert.deepEqual(conCosto, [
+    { art_id: '8', existencia: '3.0000', preCompraProm: '150.123', precioCompra: '170.000',
+      impuestos: [{ imp_id: '1', tasa: '16.000000', tras: 1, status: 1, tipoFactor: 'Tasa' }] },
+    { art_id: '9', existencia: '1.0000', preCompraProm: '0.000', precioCompra: '0.000', impuestos: [] }]);
+  assert.equal(consultas.some(q => /articulo`?\.?`?imp_id|a\.`imp_id`/.test(q.sql)), false, 'articulo.imp_id viene en NULL: no se usa');
+});
+for (const falta of ['articulo.preCompraProm', 'articulo.precioCompra']) {
+  test(`costos: sin ${falta} no se piden columnas de costo y las existencias siguen vivas`, async () => {
+    const { fuente, consultas } = prepararCostos({ sin: [falta] });
+    await fuente.validar();
+    assert.equal(fuente.existenciasDisponibles, true);
+    assert.equal(fuente.costosDisponibles, false);
+    const filas = await fuente.existencias('0', 500, { costos: true });
+    assert.deepEqual(filas.map(f => f.art_id), ['8', '9']);
+    assert.ok(filas.every(f => !Object.hasOwn(f, 'preCompraProm') && !Object.hasOwn(f, 'precioCompra')));
+    assert.equal(consultas.some(q => q.sql.includes('preCompraProm') || q.sql.includes('precioCompra')), false);
+  });
+}
+for (const falta of ['impuesto.tipoFactor', 'articuloimpuesto.imp_id', 'impuesto.impuesto']) {
+  test(`costos: sin ${falta} los impuestos salen null y el costo sigue`, async () => {
+    const { fuente, consultas } = prepararCostos({ sin: [falta] });
+    await fuente.validar();
+    assert.equal(fuente.costosDisponibles, true);
+    assert.equal(fuente.impuestosDisponibles, false);
+    const filas = await fuente.existencias('0', 500, { costos: true });
+    assert.ok(filas.every(f => f.impuestos === null));
+    assert.equal(consultas.some(q => q.sql.includes('articuloimpuesto')), false);
+  });
+}
+test('costos: si la lectura de impuestos falla, la pagina sale con impuestos null y no tumba la fuente', async () => {
+  const { fuente } = prepararCostos({ fallaImpuestos: true });
+  await fuente.validar();
+  const filas = await fuente.existencias('0', 500, { costos: true });
+  assert.deepEqual(filas.map(f => [f.art_id, f.preCompraProm, f.impuestos]), [['8', '150.123', null], ['9', '0.000', null]]);
+});
+test('costos: la falta de columnas de costo no detiene validar ni las ventas', async () => {
+  const { fuente } = prepararCostos({ sin: ['articulo.preCompraProm', 'articulo.precioCompra', 'impuesto.impuesto'] });
+  await fuente.validar();
+  assert.equal(await fuente.tope(), '0');
+});
+test('diagnosticoCostos: metadatos y a lo mas 20 articulos, sin historial ni ventas', async () => {
+  const filas = Array.from({ length: 30 }, (_, i) => ({ art_id: String(i + 1), preCompraProm: '1.000', precioCompra: '1.000' }));
+  const { fuente, consultas } = prepararCostos({ filas, impuestos: [] });
+  await fuente.validar();
+  const antes = consultas.length;
+  const info = await fuente.diagnosticoCostos(500);
+  const hechas = consultas.slice(antes);
+  assert.deepEqual(info.costos.faltantes, []);
+  assert.deepEqual(info.costos.columnas, ['articulo.preCompraProm', 'articulo.precioCompra']);
+  assert.deepEqual(info.impuestos.faltantes, []);
+  assert.equal(info.muestra.length, 20);
+  assert.ok(hechas.every(q => !/historial|venta|detallev|compra`|cliente/.test(q.sql)), JSON.stringify(hechas.map(q => q.sql)));
+  assert.ok(hechas.some(q => q.parametros?.includes(20)));
+  const sin = prepararCostos({ sin: ['articulo.preCompraProm', 'impuesto.tras'] });
+  await sin.fuente.validar();
+  const pobre = await sin.fuente.diagnosticoCostos(20);
+  assert.deepEqual(pobre.costos.faltantes, ['articulo.preCompraProm']);
+  assert.deepEqual(pobre.impuestos.faltantes, ['impuesto.tras']);
+  assert.ok(pobre.muestra.every(f => !Object.hasOwn(f, 'precioCompra') && f.impuestos === null));
+});
+
+// ---- Revisión 2026-12-10: recomprobación de bajas por id, solo lectura, paginada y con LIMIT ----
+test('existenciasIds: vuelve a leer por id solo las vigentes, en paginas con LIMIT y consulta que pasa la guardia', async () => {
+  const filas = Array.from({ length: 700 }, (_, i) => ({ art_id: String(i + 1), existencia: '1.0000' }));
+  const consultas = [];
+  const leer = async (sql, parametros) => {
+    validarSQL(sql);
+    consultas.push({ sql, parametros });
+    if (sql.includes('INFORMATION_SCHEMA.COLUMNS')) {
+      return Object.entries({ ...columnas, articulo: 'art_id clave existencia status servicio' }).flatMap(([TABLE_NAME, campos]) =>
+        campos.split(' ').map(COLUMN_NAME => ({ TABLE_NAME, COLUMN_NAME })));
+    }
+    if (sql.startsWith('SHOW INDEX')) return [{ Key_name: 'PRIMARY', Seq_in_index: 1, Column_name: 'linea_id' }];
+    if (sql.includes('a.`art_id` IN (')) {
+      const ids = parametros.slice(0, -1);
+      return filas.filter(f => ids.includes(f.art_id) && Number(f.art_id) % 2 === 0).slice(0, parametros.at(-1));
+    }
+    return [];
+  };
+  const fuente = crearFuente({ pagina: fn => fn(leer), tamano: 100 }, {});
+  await fuente.validar();
+  const pedidos = filas.map(f => f.art_id);
+  const vigentes = await fuente.existenciasIds(pedidos);
+  assert.equal(vigentes.length, 350);
+  const hechas = consultas.filter(q => q.sql.includes('a.`art_id` IN ('));
+  assert.equal(hechas.length, 2, 'paginas de 500');
+  assert.ok(hechas.every(q => /a\.`status` = 1 AND a\.`servicio` = 0 ORDER BY a\.`art_id` LIMIT \?$/.test(q.sql)), hechas[0].sql);
+  assert.deepEqual(hechas.map(q => q.parametros.length - 1), [500, 200]);
+  assert.deepEqual(await fuente.existenciasIds([]), []);
+});

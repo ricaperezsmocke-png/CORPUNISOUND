@@ -288,3 +288,33 @@ test('16. un lote solo de traspasos avanza la secuencia, se guarda por tienda y 
   assert.equal((await enviar(malo)).status, 400);
   } finally { llave = llaveAnterior; }
 });
+
+test('17. GET estado conserva los campos viejos y anuncia inventario_costos_v1; el lote con costo entra y uno con baja contradictoria no', async () => {
+  // Llave nueva de la misma tienda: el ritmo de 12 por minuto ya se gastó arriba. La tienda sale de la llave, nunca del cuerpo.
+  const llaveAnterior = llave;
+  llave = crearLlaveSicar(repo, 1, 961).llave;
+  try {
+    const res = await fetch(`${base}/api/integraciones/sicar/v1/estado?sucursal_id=2`, { headers: { Authorization: `Bearer ${llave}` } });
+    const estado = await res.json();
+    assert.equal(res.status, 200);
+    assert.equal(estado.schema_version, 1);
+    assert.equal(estado.sucursal_id, 1);
+    assert.equal(typeof estado.siguiente_secuencia, 'string');
+    assert.ok(Object.hasOwn(estado, 'ultima_recepcion'));
+    assert.deepEqual(estado.capacidades, ['inventario_costos_v1']);
+    const sequence = estado.siguiente_secuencia;
+    const costo = { estado: 'disponible', pre_compra_prom: '150.125', precio_compra: '149.900',
+      impuestos: [{ imp_id: '1', tasa: '16.000000', tras: 1, status: 1, tipo_factor: 'Tasa' }] };
+    const malo = JSON.stringify({ ...SOBRE, batch_id: '6f1c2a90-0000-4000-8000-000000000030', sequence, clientes: [], ventas: [],
+      existencias: [{ art_id: '31', existencia: null, costo }] });
+    assert.equal((await enviar(malo)).status, 422);
+    assert.equal((await fetch(`${base}/api/integraciones/sicar/v1/estado`, { headers: { Authorization: `Bearer ${llave}` } })
+      .then(r => r.json())).siguiente_secuencia, sequence, 'el rechazo no avanza la secuencia');
+    const cuerpo = JSON.stringify({ ...SOBRE, batch_id: '6f1c2a90-0000-4000-8000-000000000031', sequence, clientes: [], ventas: [],
+      inventario_agente: { version: '1.1.0' }, existencias: [{ art_id: '31', existencia: '2.0000', costo }] });
+    const r = await enviar(cuerpo);
+    assert.equal(r.status, 200, JSON.stringify(r.datos));
+    assert.deepEqual(r.datos.aceptados, { clientes: 0, ventas: 0, existencias: 1 });
+    assert.deepEqual(await enviar(cuerpo), r);
+  } finally { llave = llaveAnterior; }
+});

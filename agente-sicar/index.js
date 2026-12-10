@@ -6,7 +6,45 @@ const { conectar } = require('./conexion');
 const { crearLector } = require('./seguridad');
 const { crearFuente } = require('./mapeo');
 const { ejecutar } = require('./corrida');
-const { clienteSeguro, ventaSegura, esPublico, id, compraSegura } = require('./formato');
+const { clienteSeguro, ventaSegura, esPublico, id, compraSegura, costoSeguro, seleccionarCosto } = require('./formato');
+// --verificar-costos (1.1.0, plan 2026-12-04 tarea 10): diagnóstico corto, sin importes ni secretos, sin enviar nada y sin
+// tocar estado.json. Separa «hay columnas» de «IVA confirmado»: lo segundo no lo prueba el agente.
+async function verificarCostos(fuente, imprimir) {
+  await fuente.validar();
+  const { costos, impuestos, muestra } = await fuente.diagnosticoCostos(20);
+  const columnas = c => (c.faltantes.length ? 'FALTAN ' + JSON.stringify(c.faltantes) : 'disponibles');
+  imprimir('Columnas de costo: ' + columnas(costos)
+    + (costos.faltantes.length ? ' (se mandará «sin columnas»; ventas, cortes y existencias siguen igual)' : ''));
+  imprimir('Columnas de impuesto: ' + columnas(impuestos)
+    + (impuestos.faltantes.length ? ' (los artículos de esta tienda quedarán con IVA por confirmar)' : ''));
+  const cuenta = { promedio: 0, ultima: 0, sin: 0, invalido: 0, vigente: 0, sinVigente: 0, ilegibles: 0 };
+  const tasas = new Set();
+  for (const fila of muestra) {
+    const { costo } = costoSeguro(fila, !costos.faltantes.length);
+    if (costo.estado === 'invalido') cuenta.invalido++;
+    else if (costo.estado === 'disponible') {
+      const fuenteCosto = seleccionarCosto(fila);
+      if (fuenteCosto === 'preCompraProm') cuenta.promedio++; else if (fuenteCosto === 'precioCompra') cuenta.ultima++; else cuenta.sin++;
+    }
+    if (costo.impuestos === null) { cuenta.ilegibles++; continue; }
+    const vigentes = costo.impuestos.filter(i => i.tras === 1 && i.status === 1 && i.tipo_factor === 'Tasa');
+    if (vigentes.length) cuenta.vigente++; else cuenta.sinVigente++;
+    for (const i of vigentes) tasas.add(String(Number(i.tasa)));
+  }
+  imprimir(`Muestra: ${muestra.length} artículos (a lo más 20, con existencia).`);
+  if (!costos.faltantes.length) {
+    imprimir(`  Costo: promedio positivo: ${cuenta.promedio}; ultima compra: ${cuenta.ultima}; `
+      + `sin costo (cero o vacío): ${cuenta.sin}; formato inválido: ${cuenta.invalido}`);
+  }
+  imprimir(`  Impuestos: con impuesto vigente: ${cuenta.vigente}; sin impuesto vigente: ${cuenta.sinVigente}; `
+    + `no legibles: ${cuenta.ilegibles}; tasas vigentes: ${[...tasas].join(', ') || 'ninguna'}`);
+  if (impuestos.faltantes.length || costos.faltantes.length) {
+    imprimir('IVA confirmado: NO. Faltan columnas: esta tienda no tendrá valor con IVA hasta revisarlo.');
+  } else {
+    imprimir('IVA confirmado: NO lo confirma esta revisión. Que existan las columnas no prueba que el costo venga sin IVA. '
+      + 'La regla «costo SICAR sin IVA» se comprobó en Innotec (SICAR 4.0): compare 2 o 3 artículos contra su última compra en SICAR.');
+  }
+}
 // Solo lectura: las últimas 50 compras de los últimos 60 días pasan por las mismas reglas que al mandarlas.
 async function probarCompras(fuente, imprimir, esperar) {
   const desde = new Date(Date.now() - 60 * 86400000).toLocaleDateString('en-CA', { timeZone: 'America/Mexico_City' });
@@ -149,7 +187,7 @@ async function main(args = process.argv.slice(2), deps = {}) {
   const esperar = deps.esperar || pausa;
   let liberar = null, conexion;
   try {
-    const conocidos = ['--verificar', '--historico-ahora', '--articulos-ahora', '--proveedores-ahora', '--existencias-ahora',
+    const conocidos = ['--verificar', '--verificar-costos', '--historico-ahora', '--articulos-ahora', '--proveedores-ahora', '--existencias-ahora',
       '--mostrador-ahora', '--traspasos-ahora', '--reenviar-clientes'];
     if (args.some(a => !conocidos.includes(a.split('=')[0])) || args.length > 1) throw new Error('CONFIGURACION_INVALIDA');
     let reenviarClientes;
@@ -185,7 +223,8 @@ async function main(args = process.argv.slice(2), deps = {}) {
     conexion = await (deps.conectar || conectar)(config.mysql);
     const fuente = deps.crearFuente ? await deps.crearFuente(conexion, config)
       : crearFuente(await crearLector(conexion, { avisar: log }), config);
-    if (args.includes('--verificar')) {
+    if (args.includes('--verificar-costos')) await verificarCostos(fuente, imprimir);
+    else if (args.includes('--verificar')) {
       if (config.publicos === undefined) log('PUBLICOS_SIN_CONFIGURAR');
       if (!config.historial?.columna_referencia) log('HISTORIAL_SIN_CONFIGURAR');
       await verificar(fuente, imprimir, esperar, log, config);

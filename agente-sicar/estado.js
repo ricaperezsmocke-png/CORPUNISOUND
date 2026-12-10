@@ -6,8 +6,8 @@ const LIMITE_AVISOS = 5000;
 function inicial() {
   return { version: 1, siguiente_secuencia: '1', fase: 'clientes', cli_id: '0', ven_id: '0', his_id: '0',
     tope: null, enviadas: {}, ventana: {}, pendiente: null, detenido: null, ultimo_envio: null,
-    articulos_cursor: '0', articulos_dia: null, proveedores_cursor: '0', proveedores_dia: null,
-    existencias: {}, existencias_dia: null, cortes_cursor: '0',
+    articulos_cursor: '0', articulos_dia: null, articulos_ultimo_id: '0', proveedores_cursor: '0', proveedores_dia: null,
+    existencias: {}, existencias_dia: null, existencias_costos: {}, cortes_cursor: '0',
     cortes_enviados: [], mostrador_cursor: '0', mostrador_desde_ven_id: null, mostrador_enviadas: {}, mostrador_terminado: false,
     compras_cursor: '0', compras_semana: null, compras_vuelta: null, compras_firmas: {},
     traspasos_cursor: '0', traspasos_semana: null, traspasos_vuelta: null, traspasos_firmas: {},
@@ -40,6 +40,10 @@ async function cargar(archivo) {
     const dia = estado[`${lista}_dia`];
     if (dia !== null && (typeof dia !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(dia))) throw new Error('ESTADO_INVALIDO');
   }
+  // Altas de artículos (1.1.0): el art_id más alto que el servidor confirmó, en el barrido diario o en las altas de cada
+  // corrida. Permanente: el barrido diario reinicia su cursor pero no este. Un estado.json de antes arranca en '0'.
+  estado.articulos_ultimo_id ??= '0';
+  if (typeof estado.articulos_ultimo_id !== 'string' || !/^\d+$/.test(estado.articulos_ultimo_id)) throw new Error('ESTADO_INVALIDO');
   // Existencias: lo último que el servidor CONFIRMÓ por artículo. Un estado.json de antes arranca con el mapa vacío (la
   // primera corrida manda todas). Un mapa raro detiene: compararía contra basura y dejaría de mandar cambios. La única
   // excepción es '?': la marca de un artículo de un lote descartado, que nunca coincide con un valor real.
@@ -55,6 +59,12 @@ async function cargar(archivo) {
   if (diaExistencias !== null && (typeof diaExistencias !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(diaExistencias))) {
     throw new Error('ESTADO_INVALIDO');
   }
+  // Costos (1.1.0): huella de lo último que el servidor CONFIRMÓ del costo de cada artículo. Aparte del mapa de cantidades,
+  // que 1.0.0 sigue entendiendo. Si falta o está raro arranca vacío: lo peor es reenviar costos, nunca detener las ventas.
+  const costos = estado.existencias_costos;
+  const costosValidos = costos && typeof costos === 'object' && !Array.isArray(costos)
+    && Object.entries(costos).every(([k, x]) => /^[1-9]\d*$/.test(k) && typeof x === 'string' && /^[0-9a-f]{16}$/.test(x));
+  estado.existencias_costos = costosValidos ? costos : {};
   // Cortes: el último cor_id que el servidor confirmó. Un estado.json de antes arranca desde el primero.
   estado.cortes_cursor ??= '0';
   if (typeof estado.cortes_cursor !== 'string' || !/^\d+$/.test(estado.cortes_cursor)) throw new Error('ESTADO_INVALIDO');
@@ -164,13 +174,17 @@ const EVENTOS = new Set([
   'MOSTRADOR_AUTORIZADO_DE_DIA',
   'TRASPASO_OMITIDO', 'TRASPASOS_NO_DISPONIBLES', 'TRASPASOS_DESCARTADOS', 'TRASPASOS_AUTORIZADOS_DE_DIA',
     'TRASPASOS_ESPERANDO_NOCHE', 'PUBLICOS_SIN_CONFIGURAR', 'REENVIO_CLIENTES_AUTORIZADO_DE_DIA', 'REENVIO_CLIENTES_COMPLETO',
+  // 1.1.0: costos de inventario y avisos del recibo del servidor.
+  'COSTOS_ACTIVOS', 'COSTOS_NO_ANUNCIADOS', 'COSTOS_SIN_COLUMNAS', 'COSTOS_DEGRADADOS', 'COSTOS_RECHAZADOS', 'CAPACIDADES_NO_DISPONIBLES',
+  'COSTO_INVALIDO', 'IMPUESTOS_INVALIDOS', 'VUELTA_SIN_MARCA', 'VUELTA_COMPLETA_MANDADA', 'BAJA_REACTIVADA',
+  'RELOJ_TIENDA_ADELANTADO', 'VUELTA_ANTERIOR_IGNORADA', 'AVISO_INVENTARIO_DESCONOCIDO', 'AVISO_VIDA_RELOJ_ADELANTADO', 'AVISO_VIDA_DESCONOCIDO',
 ]);
 // Solo ids numéricos, nombres de campo y columnas: nunca valores capturados ni mensajes crudos.
 const DETALLES = { cli_id: /^\d{1,20}$/, ven_id: /^\d{1,20}$/, his_id: /^\d{1,20}$/, art_id: /^\d{1,20}$/,
   prv_id: /^\d{1,20}$/, cor_id: /^\d{1,20}$/, tra_id: /^\d{1,20}$/, com_id: /^\d{1,20}$/,
   campo: /^(telefono|celular|email|rfc)$/, codigo: { test: x => DATOS_RAROS.has(x)
     || ['PROVEEDOR_INVALIDO', 'STATUS_DESCONOCIDO', 'SIN_DETALLE', 'DEMASIADOS_RENGLONES', 'IMPORTE_INVALIDO',
-      'TEXTO_INVALIDO', 'ARTICULO_INVALIDO', 'CANTIDAD_INVALIDA'].includes(x) }, columna: /^[a-zA-Z_][a-zA-Z_0-9]*\.[a-zA-Z_][a-zA-Z_0-9]*$/ };
+      'TEXTO_INVALIDO', 'ARTICULO_INVALIDO', 'CANTIDAD_INVALIDA', 'COSTO_INVALIDO', 'IMPUESTOS_INVALIDOS'].includes(x) }, columna: /^[a-zA-Z_][a-zA-Z_0-9]*\.[a-zA-Z_][a-zA-Z_0-9]*$/ };
 function detalle(datos) {
   if (!datos || typeof datos !== 'object' || datos instanceof Error) return '';
   return Object.entries(DETALLES).filter(([k, patron]) => typeof datos[k] === 'string' && patron.test(datos[k]))

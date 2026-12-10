@@ -2,6 +2,7 @@ const Database = require('better-sqlite3');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 const { empaquetar, desempaquetar } = require('./respaldoCifrado');
+const { TABLAS_INVENTARIO } = require('./sicarInventarioRepositorio');
 
 // Orden de dependencias: permite validar también las claves foráneas en preparación.
 const TABLAS = Object.freeze(['sicar_esquema', 'sicar_tiendas', 'sicar_llaves', 'sicar_clientes',
@@ -23,7 +24,9 @@ const TABLAS = Object.freeze(['sicar_esquema', 'sicar_tiendas', 'sicar_llaves', 
   'venta_web_esquema', 'venta_web_config', 'venta_web_productos', 'venta_web_fuentes', 'venta_web_grupos',
   'venta_web_autorizaciones', 'venta_web_exclusiones', 'venta_web_precios', 'venta_web_bitacora',
   // La página (Entrega 2, 2026-12-01): secciones y productos que CORPUNISOUND creó, bitácora de escrituras y avisos.
-  'venta_web_ps_categorias', 'venta_web_ps_productos', 'venta_web_ps_escrituras', 'venta_web_ps_avisos']);
+  'venta_web_ps_categorias', 'venta_web_ps_productos', 'venta_web_ps_escrituras', 'venta_web_ps_avisos',
+  // Inventario a costo del Tablero del Negocio (plan 2026-12-04): costos, confirmaciones, versiones, fotos y cierres.
+  ...TABLAS_INVENTARIO]);
 // Bandeja de clientes (spec 2026-10-18 §4.7): sus tablas viajan en la misma copia y se restauran en la misma transacción
 // que los datos del negocio, porque sus cliente_id apuntan a clientes del JSON. Solo si la base ya las tiene.
 const TABLAS_LEADS = Object.freeze(['centro_leads_schema_version', 'lead_fuentes', 'lead_contenidos', 'lead_eventos_externos',
@@ -58,6 +61,8 @@ const TABLAS_50 = Object.freeze(TABLAS.slice(0, 50));
 const TABLAS_58 = Object.freeze(TABLAS.slice(0, 58));
 // Generación del catálogo de venta en línea E1 (2026-12-01, en producción), anterior a la página (con y sin bandeja).
 const TABLAS_67 = Object.freeze(TABLAS.slice(0, 67));
+// Generación de la página E2 (2026-12-04, en producción), anterior al inventario a costo (con y sin bandeja).
+const TABLAS_71 = Object.freeze(TABLAS.slice(0, 71));
 const GENERACIONES = Object.freeze([Object.freeze(TABLAS.slice(0, 10)), Object.freeze(TABLAS.slice(0, 12)),
   Object.freeze(TABLAS.slice(0, 14)), TABLAS_15,
   Object.freeze([...TABLAS_15, ...TABLAS_LEADS]), TABLAS_16, Object.freeze([...TABLAS_16, ...TABLAS_LEADS]),
@@ -70,7 +75,8 @@ const GENERACIONES = Object.freeze([Object.freeze(TABLAS.slice(0, 10)), Object.f
   TABLAS_44, Object.freeze([...TABLAS_44, ...TABLAS_LEADS]),
   TABLAS_50, Object.freeze([...TABLAS_50, ...TABLAS_LEADS]),
   TABLAS_58, Object.freeze([...TABLAS_58, ...TABLAS_LEADS]),
-  TABLAS_67, Object.freeze([...TABLAS_67, ...TABLAS_LEADS]), TABLAS, TODAS]);
+  TABLAS_67, Object.freeze([...TABLAS_67, ...TABLAS_LEADS]),
+  TABLAS_71, Object.freeze([...TABLAS_71, ...TABLAS_LEADS]), TABLAS, TODAS]);
 const CON_BANDEJA = new Set(GENERACIONES.filter(tablas => tablas.includes(TABLAS_LEADS[0])));
 const MAX_TROZO = 2 * 1024 * 1024;
 // Margen para cabecera, gzip y cifrado, incluso con datos que no comprimen.
@@ -102,7 +108,7 @@ const CONFIG_PAGINA = Object.freeze(['pausa', 'ps_activo', 'horario_cedis', 'est
   'ps_id_tax_rules_group', 'ps_id_categoria_raiz']);
 function hayDatosPagina(sqlite) {
   const hay = tabla => !!sqlite.prepare(`SELECT 1 FROM ${tabla} LIMIT 1`).get();
-  return TABLAS.slice(67).some(hay) || !!sqlite.prepare(`SELECT 1 FROM venta_web_config WHERE clave IN
+  return TABLAS.slice(67, 71).some(hay) || !!sqlite.prepare(`SELECT 1 FROM venta_web_config WHERE clave IN
     (${CONFIG_PAGINA.map(() => '?').join(',')}) LIMIT 1`).get(...CONFIG_PAGINA);
 }
 const traeVentaWeb = manifiesto => Object.hasOwn(manifiesto?.conteos || {}, 'venta_web_config');
@@ -111,7 +117,7 @@ const traeVentaWeb = manifiesto => Object.hasOwn(manifiesto?.conteos || {}, 'ven
 function tieneDatosSicar(repo) {
   const sqlite = repo.conexionParaRespaldo();
   const hay = tabla => !!sqlite.prepare(`SELECT 1 FROM ${tabla} LIMIT 1`).get();
-  return TABLAS_58.slice(1).some(hay) || hayDatosVentaWeb(sqlite)
+  return TABLAS_58.slice(1).some(hay) || hayDatosVentaWeb(sqlite) || TABLAS_INVENTARIO.some(hay)
     || (conLeads(sqlite) && TABLAS_LEADS.slice(1).some(hay));
 }
 
@@ -248,10 +254,10 @@ async function crearSnapshotSicar(repo, drive, contexto) {
     const hayCompras = hayCerradas || TABLAS.slice(30, 34).some(hay);
     const haySeguimiento = TABLAS.slice(35, 44).some(hay);
     const hayResurtido = TABLAS_58.slice(44).some(hay);
-    // Con datos de la página viaja la generación completa; con solo decisiones del catálogo (E1), la de 67; sin ellas,
-    // la de 58 tablas sigue igual que antes.
-    const base = hayDatosPagina(lector) ? TABLAS : hayDatosVentaWeb(lector) ? TABLAS_67 : hayResurtido ? TABLAS_58
-      : haySeguimiento ? TABLAS_44
+    // Con inventario a costo viaja la generación completa; con datos de la página, la de 71; con solo decisiones del
+    // catálogo (E1), la de 67; sin ellas, la de 58 tablas sigue igual que antes.
+    const base = TABLAS_INVENTARIO.some(hay) ? TABLAS : hayDatosPagina(lector) ? TABLAS_71
+      : hayDatosVentaWeb(lector) ? TABLAS_67 : hayResurtido ? TABLAS_58 : haySeguimiento ? TABLAS_44
       : hayCerradas ? TABLAS_35 : hayCompras ? TABLAS_34 : TABLAS_30;
     tablasFoto = base;
     if (conLeads(lector)) {
@@ -407,6 +413,17 @@ async function prepararRestauracionSicar(repo, drive, manifiesto) {
           }
           if (c.tabla === 'sicar_proveedores' && fila && !Object.hasOwn(fila, 'rfc')
             && !Object.hasOwn(manifiesto.conteos, 'sicar_compras')) fila.rfc = null;
+          // Copia de 72 tablas anterior al recorrido completo (2026-12-09): el agente queda sin vuelta completa, nunca con una inventada.
+          if (c.tabla === 'sicar_inventario_agentes' && fila && !Object.hasOwn(fila, 'recorrido_recibido_en')) {
+            for (const campo of ['recorrido_iniciado_en', 'recorrido_articulos', 'recorrido_recibido_en']) {
+              if (!Object.hasOwn(fila, campo)) fila[campo] = null;
+            }
+          }
+          // Copia anterior a la constancia de bajas (re-revisión 2026-12-09): ninguna confirmación era baja.
+          if (c.tabla === 'sicar_inventario_confirmaciones' && fila && !Object.hasOwn(fila, 'baja')) {
+            fila.baja = 0;
+            if (!Object.hasOwn(fila, 'previo_capturado_en')) fila.previo_capturado_en = null;
+          }
           if (c.tabla === 'sicar_detalles' && fila && !Object.hasOwn(fila, 'renglon')) {
             // El snapshot antiguo conserva el orden de rowid, incluso entre trozos.
             const identidad = JSON.stringify([fila.sucursal_id, fila.ven_id]);

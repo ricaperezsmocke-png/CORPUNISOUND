@@ -21,7 +21,9 @@ async function preparar(t, estado = inicial()) {
     clientes: async cursor => cursor === '0' ? [c] : [], ventas: async () => vacia(),
     historial: async () => [], clientesIds: async () => [c], porIds: async () => vacia() };
   const deps = { fuente, reloj: () => Date.parse('2026-10-15T03:00:00Z'), esperar: async ms => pausas.push(ms),
-    log: m => mensajes.push(m), fetch: async (_, { body }) => {
+    log: m => mensajes.push(m), fetch: async (_, { body, method }) => {
+      // GET de estado: servidor anterior a inventario_costos_v1 (sin lista de capacidades).
+      if (method === 'GET') return { status: 200, json: async () => ({ schema_version: 1, siguiente_secuencia: '1' }) };
       const lote = JSON.parse(body);
       lotes.push(lote);
       return { status: 200, json: async () => ({ next_sequence: String(BigInt(lote.sequence) + 1n) }) };
@@ -205,12 +207,17 @@ test('articulos: de noche manda la lista completa en lotes aparte y marca el dia
   await ejecutar(p.archivo, { articulos: true }, p.deps);
   assert.equal(p.lotes.length, 0, 'el mismo dia no se repite');
 });
-test('articulos: de dia con lista de ayer no se mandan salvo con articulosAhora', async t => {
-  const p = await preparar(t, { ...inicial(), fase: 'incremental', articulos_dia: '2026-10-14' });
+// 1.1.0 (plan 2026-12-04, tarea 9): la vuelta diaria es la de HOY, en la primera corrida del día, no «antes de ayer».
+test('articulos: de dia con lista de ayer se manda la vuelta de hoy; con la de hoy solo a mano', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', articulos_dia: '2026-10-14', articulos_ultimo_id: '1' });
   p.deps.reloj = () => Date.parse('2026-10-15T18:00:00Z');
   conArticulos(p, [articulo(1)]);
   await ejecutar(p.archivo, { articulos: true }, p.deps);
-  assert.equal(p.lotes.length, 0);
+  assert.deepEqual(p.lotes.map(l => l.articulos?.length), [1]);
+  assert.equal((await cargar(p.archivo)).articulos_dia, '2026-10-15');
+  p.lotes.length = 0;
+  await ejecutar(p.archivo, { articulos: true }, p.deps);
+  assert.equal(p.lotes.length, 0, 'el mismo dia no se repite');
   await ejecutar(p.archivo, { articulos: true }, { ...p.deps, articulosAhora: true });
   assert.deepEqual(p.lotes.map(l => l.articulos?.length), [1]);
 });
@@ -276,25 +283,27 @@ for (const [lista, prepararLista, fila, clave] of [
       const leidos = prepararLista(p, [fila(1), fila(2)]);
       await ejecutar(p.archivo, { [lista]: true }, p.deps);
       assert.deepEqual(p.lotes.flatMap(l => l[lista] ?? []).map(x => x[clave]), ['1', '2']);
-      assert.deepEqual(leidos, ['0', '2']);
+      // Artículos (1.1.0): tras el barrido, las altas de cada corrida leen desde el máximo confirmado (2) y no hallan nada.
+      const altas = lista === 'articulos' ? ['2'] : [];
+      assert.deepEqual(leidos, ['0', '2', ...altas]);
       const estado = await cargar(p.archivo);
       assert.equal(estado[`${lista}_dia`], '2026-10-15');
       assert.equal(estado[`${lista}_cursor`], '0');
       p.lotes.length = 0;
       leidos.length = 0;
       await ejecutar(p.archivo, { [lista]: true }, p.deps);
-      assert.deepEqual(leidos, [], 'hoy ya se completó: no vuelve a consultar');
+      assert.deepEqual(leidos, altas, 'hoy ya se completó: no vuelve a recorrer la lista');
       assert.equal(p.lotes.length, 0);
     });
   }
-  test(`${lista}: de dia con lista de ayer no consulta ni manda`, async t => {
-    const p = await preparar(t, { ...inicial(), fase: 'incremental', [`${lista}_dia`]: '2026-10-14' });
+  test(`${lista}: de dia con lista de hoy no la recorre ni manda`, async t => {
+    const p = await preparar(t, { ...inicial(), fase: 'incremental', [`${lista}_dia`]: '2026-10-15', articulos_ultimo_id: '1' });
     p.deps.reloj = () => Date.parse('2026-10-15T18:00:00Z');
     const leidos = prepararLista(p, [fila(1)]);
     await ejecutar(p.archivo, { [lista]: true }, p.deps);
-    assert.deepEqual(leidos, []);
+    assert.deepEqual(leidos, lista === 'articulos' ? ['1'] : [], 'artículos: solo la consulta de altas desde el máximo');
     assert.equal(p.lotes.length, 0);
-    assert.equal((await cargar(p.archivo))[`${lista}_dia`], '2026-10-14');
+    assert.equal((await cargar(p.archivo))[`${lista}_dia`], '2026-10-15');
   });
   test(`${lista}: vuelta atrasada empezada de dia se retoma desde el cursor confirmado`, async t => {
     const p = await preparar(t, { ...inicial(), fase: 'incremental', [`${lista}_dia`]: '2026-10-13' });
@@ -313,7 +322,7 @@ for (const [lista, prepararLista, fila, clave] of [
     leidos.length = 0;
     p.fuente[lista] = cursor => leer(cursor, 1);
     await ejecutar(p.archivo, { [lista]: true }, p.deps);
-    assert.deepEqual(leidos, ['1', '2', '3']);
+    assert.deepEqual(leidos, ['1', '2', '3', ...(lista === 'articulos' ? ['3'] : [])]);
     assert.deepEqual(p.lotes.flatMap(l => l[lista] ?? []).map(x => x[clave]), ['2', '3']);
     const estado = await cargar(p.archivo);
     assert.equal(estado[`${lista}_dia`], '2026-10-15');
@@ -336,8 +345,8 @@ test('proveedores: de noche manda la lista completa en lotes aparte y marca el d
   await ejecutar(p.archivo, { proveedores: true }, p.deps);
   assert.equal(p.lotes.length, 0, 'el mismo dia no se repite');
 });
-test('proveedores: de dia con lista de ayer no se mandan salvo con proveedoresAhora', async t => {
-  const p = await preparar(t, { ...inicial(), fase: 'incremental', proveedores_dia: '2026-10-14' });
+test('proveedores: de dia con lista de hoy no se mandan salvo con proveedoresAhora', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', proveedores_dia: '2026-10-15' });
   p.deps.reloj = () => Date.parse('2026-10-15T18:00:00Z');
   conProveedores(p, [proveedor(1)]);
   await ejecutar(p.archivo, { proveedores: true }, p.deps);
@@ -420,6 +429,8 @@ function conExistencias(p, filas) {
     leidos.push(cursor);
     return filas.filter(x => BigInt(x.art_id) > BigInt(cursor)).slice(0, Math.min(limite, 500));
   };
+  // Recomprobación de bajas por id: las vigentes de ese momento.
+  p.fuente.existenciasIds = async ids => filas.filter(x => ids.includes(String(x.art_id)));
   return leidos;
 }
 const existencia = (n, valor = '3.0000') => ({ art_id: String(n), existencia: valor });
@@ -484,7 +495,10 @@ test('existencias: de noche una vez al dia, o a mano con existenciasAhora, manda
   assert.equal(p.lotes.length, 0, 'la misma noche no se repite');
   p.deps.reloj = DE_DIA;
   await ejecutar(p.archivo, { existencias: true }, p.deps);
-  assert.equal(p.lotes.length, 0, 'de dia solo cambios');
+  assert.deepEqual(mandadas(p), [[existencia(1), existencia(2)]], 'otro dia: primera corrida del dia manda todas');
+  p.lotes.length = 0;
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  assert.equal(p.lotes.length, 0, 'de dia, ya hecha la de hoy, solo cambios');
   await ejecutar(p.archivo, { existencias: true }, { ...p.deps, articulosAhora: true, proveedoresAhora: true });
   assert.equal(p.lotes.length, 0, 'las banderas de otras listas no prenden la vuelta completa');
   await ejecutar(p.archivo, { existencias: true }, { ...p.deps, existenciasAhora: true });
@@ -711,14 +725,23 @@ test('existencias: de dia con la ultima vuelta completa de anteayer manda todas 
     assert.deepEqual(estado.existencias, { 1: '3.0000', 2: '3.0000' });
   }
 });
-test('existencias: de dia con la ultima vuelta completa de ayer manda solo cambios', async t => {
+test('existencias: de dia con la ultima vuelta completa de ayer manda todas y marca hoy', async t => {
   const p = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-14',
     existencias: { 1: '3.0000', 2: '3.0000' } });
   p.deps.reloj = DE_DIA;
   conExistencias(p, [existencia(1, '4.0000'), existencia(2)]);
   await ejecutar(p.archivo, { existencias: true }, p.deps);
+  assert.deepEqual(mandadas(p), [[existencia(1, '4.0000'), existencia(2)]]);
+  assert.equal((await cargar(p.archivo)).existencias_dia, '2026-10-15');
+});
+test('existencias: de dia con la vuelta completa de hoy manda solo cambios', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-15',
+    existencias: { 1: '3.0000', 2: '3.0000' } });
+  p.deps.reloj = DE_DIA;
+  conExistencias(p, [existencia(1, '4.0000'), existencia(2)]);
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
   assert.deepEqual(mandadas(p), [[existencia(1, '4.0000')]]);
-  assert.equal((await cargar(p.archivo)).existencias_dia, '2026-10-14');
+  assert.equal((await cargar(p.archivo)).existencias_dia, '2026-10-15');
 });
 
 // Cortes de caja: la fuente falsa lee de arreglos que la prueba puede cambiar entre corridas.
@@ -2040,4 +2063,515 @@ test('aviso de vida: con mas de 500 omitidas no se manda aviso', async t => {
   conExistencias(p, Array.from({ length: 501 }, (_, i) => existencia(i + 1, '1.12345')));
   await ejecutar(p.archivo, AVISO, p.deps);
   assert.equal(conAviso(p).length, 0);
+});
+
+// ---- Tarea 9 (plan 2026-12-04): vuelta diaria de hoy y altas de artículos en cada corrida ----
+const { vueltaPendienteHoy } = require('./corrida');
+const A_LAS_9 = () => Date.parse('2026-10-15T15:00:00Z');
+test('vueltaPendienteHoy: sin fecha o de otro dia toca; de hoy no', () => {
+  assert.equal(vueltaPendienteHoy(null, '2026-10-15'), true);
+  assert.equal(vueltaPendienteHoy(undefined, '2026-10-15'), true);
+  assert.equal(vueltaPendienteHoy('2026-10-14', '2026-10-15'), true);
+  assert.equal(vueltaPendienteHoy('2026-10-13', '2026-10-15'), true);
+  assert.equal(vueltaPendienteHoy('2026-10-15', '2026-10-15'), false);
+});
+test('a las 09:00 con la vuelta de ayer: catalogo, proveedores y existencias completas; la segunda corrida no las repite', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', articulos_dia: '2026-10-14', proveedores_dia: '2026-10-14',
+    existencias_dia: '2026-10-14', articulos_ultimo_id: '2', existencias: { 1: '3.0000', 2: '3.0000' } });
+  p.deps.reloj = A_LAS_9;
+  conArticulos(p, [articulo(1), articulo(2)]);
+  conProveedores(p, [proveedor(4)]);
+  conExistencias(p, [existencia(1), existencia(2)]);
+  const config = { articulos: true, proveedores: true, existencias: true };
+  await ejecutar(p.archivo, config, p.deps);
+  assert.deepEqual(p.lotes.map(l => l.articulos ? 'articulos' : l.proveedores ? 'proveedores' : l.existencias ? 'existencias' : 'otro'),
+    ['articulos', 'proveedores', 'existencias']);
+  assert.deepEqual(mandadas(p), [[existencia(1), existencia(2)]]);
+  const estado = await cargar(p.archivo);
+  for (const lista of ['articulos', 'proveedores', 'existencias']) assert.equal(estado[`${lista}_dia`], '2026-10-15');
+  p.lotes.length = 0;
+  await ejecutar(p.archivo, config, p.deps);
+  assert.equal(p.lotes.length, 0, 'ya hecha hoy');
+});
+test('altas: articulos 101-110 creados despues del barrido salen en la siguiente corrida antes de la compra 1413', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', articulos_dia: '2026-10-15', articulos_ultimo_id: '100',
+    compras_semana: '2026-10-15' });
+  p.deps.reloj = DE_DIA;
+  const leidos = conArticulos(p, Array.from({ length: 110 }, (_, i) => articulo(i + 1)));
+  conCompras(p, [compraSicar(1413)]);
+  await ejecutar(p.archivo, { articulos: true, compras: true }, p.deps);
+  const orden = p.lotes.map(l => l.articulos ? 'articulos' : l.compras ? 'compras' : 'otro');
+  assert.deepEqual(orden.filter(x => x !== 'otro'), ['articulos', 'compras']);
+  assert.deepEqual(p.lotes.find(l => l.articulos).articulos.map(a => a.art_id), Array.from({ length: 10 }, (_, i) => String(i + 101)));
+  assert.ok(leidos.every(cursor => BigInt(cursor) >= 100n), 'no vuelve a leer el catalogo completo');
+  const estado = await cargar(p.archivo);
+  assert.equal(estado.articulos_ultimo_id, '110');
+  assert.equal(estado.articulos_dia, '2026-10-15');
+  p.lotes.length = 0;
+  await ejecutar(p.archivo, { articulos: true }, p.deps);
+  assert.equal(p.lotes.filter(l => l.articulos).length, 0, 'sin altas nuevas no manda nada');
+});
+test('altas: al terminar el catalogo diario el maximo queda en el ultimo articulo y no vuelve a cero', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental' });
+  p.deps.reloj = DE_DIA;
+  conArticulos(p, [articulo(1), articulo(7), articulo(30)]);
+  await ejecutar(p.archivo, { articulos: true }, p.deps);
+  const estado = await cargar(p.archivo);
+  assert.equal(estado.articulos_cursor, '0');
+  assert.equal(estado.articulos_ultimo_id, '30');
+  assert.equal(p.lotes.filter(l => l.articulos).length, 1, 'el barrido ya cubrio las altas: no las repite');
+});
+test('altas: 1,200 nuevas van en paginas de 500; el maximo solo avanza con ACK y retoma donde quedo', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', articulos_dia: '2026-10-15', articulos_ultimo_id: '0' });
+  p.deps.reloj = DE_DIA;
+  conArticulos(p, Array.from({ length: 1200 }, (_, i) => articulo(i + 1)));
+  const fetch = p.deps.fetch;
+  let n = 0;
+  p.deps.fetch = async (...args) => {
+    if (JSON.parse(args[1].body).articulos && ++n === 2) return { status: 503, json: async () => ({}) };
+    return fetch(...args);
+  };
+  await ejecutar(p.archivo, { articulos: true }, { ...p.deps, intentos: 1 });
+  let estado = await cargar(p.archivo);
+  assert.equal(estado.articulos_ultimo_id, '500', 'la pagina sin ACK no mueve el maximo');
+  assert.ok(estado.pendiente);
+  p.deps.fetch = fetch;
+  await ejecutar(p.archivo, { articulos: true }, p.deps);
+  estado = await cargar(p.archivo);
+  assert.equal(estado.articulos_ultimo_id, '1200');
+  assert.equal(estado.pendiente, null);
+  const ids = p.lotes.filter(l => l.articulos).flatMap(l => l.articulos.map(a => a.art_id));
+  assert.equal(new Set(ids).size, 1200);
+});
+test('altas: rechazo 422 detiene sin mover el maximo', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', articulos_dia: '2026-10-15', articulos_ultimo_id: '5' });
+  p.deps.reloj = DE_DIA;
+  conArticulos(p, [articulo(6)]);
+  p.deps.fetch = async () => ({ status: 422, json: async () => ({ codigo: 'DATOS_INVALIDOS' }) });
+  await assert.rejects(ejecutar(p.archivo, { articulos: true }, p.deps), /HTTP_422/);
+  assert.equal((await cargar(p.archivo)).articulos_ultimo_id, '5');
+});
+test('altas: un id enorme se compara sin perder precision', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', articulos_dia: '2026-10-15',
+    articulos_ultimo_id: '9007199254740993' });
+  p.deps.reloj = DE_DIA;
+  conArticulos(p, [articulo('9007199254740993'), articulo('9007199254740994')]);
+  await ejecutar(p.archivo, { articulos: true }, p.deps);
+  assert.deepEqual(p.lotes.flatMap(l => (l.articulos ?? []).map(a => a.art_id)), ['9007199254740994']);
+  assert.equal((await cargar(p.archivo)).articulos_ultimo_id, '9007199254740994');
+});
+test('altas: una rara se registra y no detiene; el maximo la pasa y el barrido diario la vuelve a intentar', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', articulos_dia: '2026-10-15', articulos_ultimo_id: '10' });
+  p.deps.reloj = DE_DIA;
+  const filas = [articulo(11), { ...articulo(12), descripcion: '  ' }];
+  conArticulos(p, filas);
+  await ejecutar(p.archivo, { articulos: true }, p.deps);
+  assert.ok(p.mensajes.includes('ARTICULO_OMITIDO'));
+  assert.deepEqual(p.lotes.flatMap(l => (l.articulos ?? []).map(a => a.art_id)), ['11']);
+  assert.equal((await cargar(p.archivo)).articulos_ultimo_id, '12');
+});
+test('altas: con el catalogo apagado o sin columnas no se leen', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', articulos_dia: '2026-10-15', articulos_ultimo_id: '1' });
+  p.fuente.articulos = async () => assert.fail('No debe consultar');
+  await ejecutar(p.archivo, {}, p.deps);
+  p.fuente.articulosDisponibles = false;
+  await ejecutar(p.archivo, { articulos: true }, p.deps);
+  assert.ok(p.lotes.every(l => !Object.hasOwn(l, 'articulos')));
+});
+test('altas: una corrida fallida del catalogo diario no marca el dia', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', articulos_dia: '2026-10-14' });
+  p.deps.reloj = DE_DIA;
+  conArticulos(p, [articulo(1)]);
+  p.deps.fetch = async () => ({ status: 503, json: async () => ({}) });
+  await ejecutar(p.archivo, { articulos: true }, { ...p.deps, intentos: 1 });
+  const estado = await cargar(p.archivo);
+  assert.equal(estado.articulos_dia, '2026-10-14');
+  assert.equal(estado.articulos_ultimo_id, '0');
+});
+
+// ---- Tarea 11 (plan 2026-12-04): negociacion de costos, cambios de costo, marcador de vuelta completa ----
+const { huellaCosto } = require('./formato');
+const VERSION = require('./package.json').version;
+const IVA = { imp_id: '1', tasa: '16.000000', tras: 1, status: 1, tipoFactor: 'Tasa' };
+const conCosto = (n, valor = '3.0000', prom = '100.000', ultima = '110.000', impuestos = [IVA]) =>
+  ({ art_id: String(n), existencia: valor, preCompraProm: prom, precioCompra: ultima, impuestos });
+const costoDe = (prom = '100.000', ultima = '110.000', impuestos = [IVA]) => ({ estado: 'disponible', pre_compra_prom: prom,
+  precio_compra: ultima, impuestos: impuestos === null ? null : impuestos.map(i => ({ imp_id: i.imp_id, tasa: i.tasa, tras: i.tras,
+    status: i.status, tipo_factor: i.tipoFactor })) });
+// Servidor nuevo: anuncia la capacidad en el GET de estado y acepta lotes como el falso de siempre.
+function servidorNuevo(p, { capacidades = ['inventario_costos_v1'] } = {}) {
+  const anterior = p.deps.fetch;
+  const gets = [];
+  p.deps.fetch = async (url, opciones) => {
+    if (opciones.method === 'GET') { gets.push(url); return { status: 200, json: async () => ({ schema_version: 1, capacidades }) }; }
+    return anterior(url, opciones);
+  };
+  return gets;
+}
+function conCostos(p, filas) {
+  const leidos = conExistencias(p, filas);
+  p.fuente.costosDisponibles = true;
+  const leer = p.fuente.existencias;
+  const opciones = [];
+  p.fuente.existencias = async (cursor, limite, extra) => { opciones.push(extra); return leer(cursor, limite); };
+  return { leidos, opciones };
+}
+const lotesExistencias = p => p.lotes.filter(l => l.existencias);
+test('costos: servidor viejo (sin capacidad) recibe exactamente el sobre de antes y no se piden costos a SICAR', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental' });
+  p.deps.reloj = DE_DIA;
+  const { opciones } = conCostos(p, [conCosto(1)]);
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  assert.deepEqual(mandadas(p), [[{ art_id: '1', existencia: '3.0000' }]]);
+  assert.ok(p.lotes.every(l => !Object.hasOwn(l, 'inventario_agente')));
+  assert.ok(opciones.every(o => !o?.costos));
+  assert.deepEqual((await cargar(p.archivo)).existencias_costos, {});
+});
+test('costos: servidor nuevo, primera vez manda el costo de todas, con version y marcador en el ultimo lote', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-15', existencias: { 1: '3.0000', 2: '-1.0000' } });
+  p.deps.reloj = DE_DIA;
+  const gets = servidorNuevo(p);
+  const { opciones } = conCostos(p, [conCosto(1), conCosto(2, '-1.0000', '0.000', '0.000', [])]);
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  assert.equal(gets.length, 1);
+  assert.ok(gets[0].endsWith('/api/integraciones/sicar/v1/estado'));
+  assert.ok(opciones.every(o => o?.costos === true));
+  assert.deepEqual(mandadas(p), [[{ art_id: '1', existencia: '3.0000', costo: costoDe() },
+    { art_id: '2', existencia: '-1.0000', costo: costoDe('0.000', '0.000', []) }]], 'cantidades iguales: el costo nuevo igual sale');
+  const [lote] = lotesExistencias(p);
+  assert.deepEqual(lote.inventario_agente, { version: VERSION }, 'sin vuelta completa no hay marcador');
+  const estado = await cargar(p.archivo);
+  assert.deepEqual(estado.existencias_costos, { 1: huellaCosto(costoDe()), 2: huellaCosto(costoDe('0.000', '0.000', [])) });
+});
+test('costos: mismo costo y cantidad no se repite; cambio de costo, impuesto o estado si, aunque la cantidad no cambie', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-15' });
+  p.deps.reloj = DE_DIA;
+  servidorNuevo(p);
+  const filas = [conCosto(1), conCosto(2), conCosto(3)];
+  conCostos(p, filas);
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  p.lotes.length = 0;
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  assert.equal(p.lotes.length, 0, 'nada cambio: no gasta envio');
+  filas[0] = conCosto(1, '3.0000', '101.000');
+  filas[1] = conCosto(2, '3.0000', '100.000', '110.000', [IVA, { ...IVA, imp_id: '6', tasa: '8.000000' }]);
+  filas[2] = conCosto(3, '3.0000', '-5.000');
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  assert.deepEqual(mandadas(p).flat().map(e => [e.art_id, e.existencia, e.costo.estado]),
+    [['1', '3.0000', 'disponible'], ['2', '3.0000', 'disponible'], ['3', '3.0000', 'invalido']]);
+  assert.ok(p.mensajes.includes('COSTO_INVALIDO'));
+  p.lotes.length = 0;
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  assert.equal(p.lotes.length, 0);
+});
+test('costos: la huella solo avanza con ACK; si el lote falla la siguiente corrida lo vuelve a mandar', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-15', existencias: { 1: '3.0000' } });
+  p.deps.reloj = DE_DIA;
+  servidorNuevo(p);
+  conCostos(p, [conCosto(1)]);
+  const fetch = p.deps.fetch;
+  p.deps.fetch = async (url, o) => (o.method !== 'GET' ? { status: 503, json: async () => ({}) } : fetch(url, o));
+  await ejecutar(p.archivo, { existencias: true }, { ...p.deps, intentos: 1 });
+  let estado = await cargar(p.archivo);
+  assert.deepEqual(estado.existencias_costos, {});
+  assert.ok(estado.pendiente);
+  p.deps.fetch = fetch;
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  estado = await cargar(p.archivo);
+  assert.deepEqual(estado.existencias_costos, { 1: huellaCosto(costoDe()) });
+  assert.equal(estado.pendiente, null);
+});
+test('marcador: vuelta completa de 1,200 en 3 lotes; solo el ultimo lo trae, con articulos = no nulas (ceros y negativas)', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-14',
+    existencias: { 5000: '1.0000' } });
+  let ahora = DE_DIA();
+  p.deps.reloj = () => (ahora += 1000);
+  servidorNuevo(p);
+  const filas = Array.from({ length: 1200 }, (_, i) => conCosto(i + 1, i % 3 === 0 ? '0.0000' : i % 3 === 1 ? '-2.0000' : '4.0000'));
+  conCostos(p, filas);
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  const lotes = lotesExistencias(p);
+  assert.deepEqual(lotes.map(l => l.existencias.length), [500, 500, 201]);
+  assert.ok(lotes.slice(0, -1).every(l => !l.inventario_agente.recorrido_completo));
+  const ultimo = lotes.at(-1);
+  const r = ultimo.inventario_agente.recorrido_completo;
+  assert.equal(r.articulos, 1200, 'la baja (null) no cuenta');
+  assert.deepEqual(ultimo.existencias.at(-1), { art_id: '5000', existencia: null });
+  assert.ok(Date.parse(r.iniciado_en) <= Date.parse(lotes[0].captured_at), 'empezo antes del primer lote');
+  assert.ok(Date.parse(r.iniciado_en) <= Date.parse(ultimo.captured_at));
+  assert.match(r.iniciado_en, /Z$/);
+  const estado = await cargar(p.archivo);
+  assert.equal(estado.existencias_dia, '2026-10-15');
+  assert.equal(Object.keys(estado.existencias_costos).length, 1200);
+  assert.equal(Object.hasOwn(estado.existencias_costos, '5000'), false);
+});
+test('marcador: vuelta que termina justo en pagina llena va en un lote con existencias []', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-14' });
+  p.deps.reloj = DE_DIA;
+  servidorNuevo(p);
+  conCostos(p, Array.from({ length: 500 }, (_, i) => conCosto(i + 1)));
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  const lotes = lotesExistencias(p);
+  const marcados = lotes.filter(l => l.inventario_agente?.recorrido_completo);
+  assert.equal(marcados.length, 1);
+  assert.equal(marcados[0], lotes.at(-1));
+  assert.equal(marcados[0].inventario_agente.recorrido_completo.articulos, 500);
+  assert.ok(Array.isArray(marcados[0].existencias));
+});
+test('marcador: con una existencia omitida por formato, sin vuelta completa o con servidor viejo, no se manda', async t => {
+  const omitida = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-14' });
+  omitida.deps.reloj = DE_DIA;
+  servidorNuevo(omitida);
+  conCostos(omitida, [conCosto(1), conCosto(2, '1.12345')]);
+  await ejecutar(omitida.archivo, { existencias: true }, omitida.deps);
+  assert.ok(lotesExistencias(omitida).length);
+  assert.ok(lotesExistencias(omitida).every(l => !l.inventario_agente?.recorrido_completo));
+  const parcial = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-15', existencias: { 1: '1.0000' } });
+  parcial.deps.reloj = DE_DIA;
+  servidorNuevo(parcial);
+  conCostos(parcial, [conCosto(1), conCosto(2)]);
+  await ejecutar(parcial.archivo, { existencias: true }, parcial.deps);
+  assert.ok(lotesExistencias(parcial).every(l => !l.inventario_agente?.recorrido_completo), 'solo cambios: no es vuelta completa');
+  const viejo = await preparar(t, { ...inicial(), fase: 'incremental' });
+  viejo.deps.reloj = DE_DIA;
+  conCostos(viejo, [conCosto(1)]);
+  await ejecutar(viejo.archivo, { existencias: true }, viejo.deps);
+  assert.ok(lotesExistencias(viejo).every(l => !Object.hasOwn(l, 'inventario_agente')));
+});
+test('marcador: si una pagina falla a media vuelta no se manda y el dia no se marca', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-14' });
+  p.deps.reloj = DE_DIA;
+  servidorNuevo(p);
+  conCostos(p, Array.from({ length: 700 }, (_, i) => conCosto(i + 1)));
+  const leer = p.fuente.existencias;
+  p.fuente.existencias = async (cursor, limite, extra) => { if (cursor !== '0') throw new Error('MYSQL_CAIDO'); return leer(cursor, limite, extra); };
+  await assert.rejects(ejecutar(p.archivo, { existencias: true }, p.deps), /MYSQL_CAIDO/);
+  assert.equal(p.lotes.length, 0);
+  assert.equal((await cargar(p.archivo)).existencias_dia, '2026-10-14');
+});
+test('marcador: un lote de la vuelta que no llega corta la vuelta; la siguiente corrida rehace la vuelta con marcador nuevo', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-14' });
+  let ahora = DE_DIA();
+  p.deps.reloj = () => (ahora += 1000);
+  servidorNuevo(p);
+  conCostos(p, Array.from({ length: 700 }, (_, i) => conCosto(i + 1)));
+  const fetch = p.deps.fetch;
+  let n = 0;
+  p.deps.fetch = async (url, o) => (o.method !== 'GET' && JSON.parse(o.body).existencias && ++n === 2
+    ? { status: 503, json: async () => ({}) } : fetch(url, o));
+  await ejecutar(p.archivo, { existencias: true }, { ...p.deps, intentos: 1 });
+  assert.ok(lotesExistencias(p).every(l => !l.inventario_agente.recorrido_completo));
+  p.lotes.length = 0;
+  p.deps.fetch = async (url, o) => (o.method !== 'GET' ? { status: 503, json: async () => ({}) } : fetch(url, o));
+  await ejecutar(p.archivo, { existencias: true }, { ...p.deps, intentos: 1 });
+  assert.ok(p.mensajes.includes('EXISTENCIAS_DESCARTADAS'));
+  p.deps.fetch = fetch;
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  const lotes = lotesExistencias(p).slice(-2);
+  assert.deepEqual(lotes.map(l => l.existencias.length), [500, 200]);
+  assert.equal(lotes[0].inventario_agente.recorrido_completo, undefined);
+  assert.equal(lotes[1].inventario_agente.recorrido_completo.articulos, 700);
+  assert.equal((await cargar(p.archivo)).existencias_dia, '2026-10-15');
+});
+test('costos: GET de estado caido, 404 o en mantenimiento: sobre legado y la sincronizacion sigue', async t => {
+  for (const respuesta of [null, { status: 404 }, { status: 405 }, { status: 503 }, { status: 500 }, { status: 200, datos: { capacidades: 'x' } }]) {
+    const p = await preparar(t, { ...inicial(), fase: 'incremental' });
+    p.deps.reloj = DE_DIA;
+    conCostos(p, [conCosto(1)]);
+    p.fuente.ventas = async cursor => cursor === '0' ? { filas: [v], clientes: [c], detalles: [d] } : vacia();
+    const fetch = p.deps.fetch;
+    p.deps.fetch = async (url, o) => {
+      if (o.method !== 'GET') return fetch(url, o);
+      if (!respuesta) throw new Error('red');
+      return { status: respuesta.status, json: async () => respuesta.datos ?? {} };
+    };
+    await ejecutar(p.archivo, { existencias: true }, p.deps);
+    assert.deepEqual(mandadas(p), [[{ art_id: '1', existencia: '3.0000' }]], JSON.stringify(respuesta));
+    assert.equal(p.lotes.filter(l => l.ventas.length).length, 1);
+    assert.equal((await cargar(p.archivo)).detenido, null);
+  }
+});
+test('costos: el GET respeta el ritmo compartido de 6 s con los lotes', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-15' });
+  const instante = DE_DIA();
+  p.deps.reloj = () => instante;
+  servidorNuevo(p);
+  conCostos(p, [conCosto(1)]);
+  await guardar(p.archivo, { ...(await cargar(p.archivo)), ultimo_envio: instante - 1000 });
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  assert.deepEqual(p.pausas.filter(ms => ms >= 5000).slice(0, 2), [5000, 6000], 'el GET espera su turno y el lote espera al GET');
+});
+test('costos: sin columnas de costo con servidor nuevo manda sin_columnas y la existencia', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-15' });
+  p.deps.reloj = DE_DIA;
+  servidorNuevo(p);
+  conExistencias(p, [existencia(1)]);
+  p.fuente.costosDisponibles = false;
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  assert.deepEqual(mandadas(p), [[{ art_id: '1', existencia: '3.0000',
+    costo: { estado: 'sin_columnas', pre_compra_prom: null, precio_compra: null, impuestos: null } }]]);
+  assert.ok(p.mensajes.includes('COSTOS_SIN_COLUMNAS'));
+});
+test('costos: una baja borra su huella; si vuelve a ser vigente se manda con su costo', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-15' });
+  p.deps.reloj = DE_DIA;
+  servidorNuevo(p);
+  const filas = [conCosto(1), conCosto(2)];
+  conCostos(p, filas);
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  filas.pop();
+  p.lotes.length = 0;
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  assert.deepEqual(mandadas(p), [[{ art_id: '2', existencia: null }]], 'la baja nunca lleva costo');
+  assert.deepEqual(Object.keys((await cargar(p.archivo)).existencias_costos), ['1']);
+  filas.push(conCosto(2));
+  p.lotes.length = 0;
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  assert.deepEqual(mandadas(p), [[{ art_id: '2', existencia: '3.0000', costo: costoDe() }]]);
+});
+test('costos: logs sin importes', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental' });
+  p.deps.reloj = DE_DIA;
+  servidorNuevo(p);
+  conCostos(p, [conCosto(1, '3.0000', '-777.123')]);
+  const { registrar } = require('./estado');
+  const lineas = [];
+  p.deps.log = registrar(x => lineas.push(x));
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  assert.ok(lineas.includes('COSTO_INVALIDO art_id=1 codigo=COSTO_INVALIDO'), JSON.stringify(lineas));
+  assert.ok(lineas.every(x => !x.includes('777') && !x.includes('110.000')));
+});
+
+// ---- Revisión 2026-12-10, hallazgo ALTO: un rechazo ambiguo de costos no debe bloquear cortes, traspasos ni compras ----
+test('rechazo persistente de costos con capacidad anunciada: ventas, cortes y compras llegan en cada corrida, sin duplicar', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-15', compras_semana: '2026-10-15' });
+  p.deps.reloj = DE_DIA;
+  const ventas = [], cortes = [], compras = [], cajeros = [];
+  p.fuente.tope = async () => String(ventas.length ? ventas.at(-1).ven_id : 0);
+  p.fuente.ventas = async (cursor, tope) => {
+    const filas = ventas.filter(x => BigInt(x.ven_id) > BigInt(cursor) && BigInt(x.ven_id) <= BigInt(tope));
+    return { filas, clientes: [c], detalles: filas.map(x => ({ ...d, ven_id: x.ven_id })) };
+  };
+  conCortes(p, { cortes, cajeros });
+  conCompras(p, compras);
+  const filas = [conCosto(1)];
+  conCostos(p, filas);
+  const aceptados = [];
+  const fetch = p.deps.fetch;
+  let gets = 0;
+  p.deps.fetch = async (url, o) => {
+    if (o.method === 'GET') { gets++; return { status: 200, json: async () => ({ capacidades: ['inventario_costos_v1'] }) }; }
+    const lote = JSON.parse(o.body);
+    if (lote.inventario_agente !== undefined || (lote.existencias || []).some(e => e.costo)) {
+      return { status: 400, json: async () => ({ codigo: 'PROPIEDAD_NO_DECLARADA' }) };
+    }
+    aceptados.push(lote);
+    return fetch(url, o);
+  };
+  for (let corrida = 1; corrida <= 3; corrida++) {
+    ventas.push({ ...v, ven_id: String(100 + corrida), status: 1 });
+    cortes.push(corteDe(corrida));
+    cajeros.push(cerroDe(corrida));
+    compras.push(compraSicar(1410 + corrida));
+    filas[0] = conCosto(1, `${corrida}.0000`);
+    const antes = gets;
+    await ejecutar(p.archivo, { existencias: true, cortes: true, compras: true }, p.deps);
+    assert.equal(gets - antes, 2, 'una negociacion y una confirmacion del rechazo; sin bucle');
+    const estado = await cargar(p.archivo);
+    assert.equal(estado.detenido, null);
+    assert.equal(estado.pendiente, null, `corrida ${corrida}`);
+    assert.deepEqual(estado.existencias_costos, {}, 'costos sin confirmar: se reintentan en la siguiente corrida');
+    assert.equal(estado.existencias[1], `${corrida}.0000`);
+  }
+  const ids = campo => aceptados.flatMap(l => (l[campo] ?? []).map(x => x.ven_id ?? x.cor_id ?? x.com_id));
+  assert.deepEqual(ids('ventas'), ['101', '102', '103']);
+  assert.deepEqual(ids('cortes'), ['1', '2', '3']);
+  assert.deepEqual(ids('compras'), ['1411', '1412', '1413']);
+  const secuencias = aceptados.map(l => BigInt(l.sequence));
+  assert.ok(secuencias.every((s, i) => i === 0 || s === secuencias[i - 1] + 1n), secuencias.join(','));
+  assert.ok(p.mensajes.includes('COSTOS_RECHAZADOS'));
+});
+
+// ---- Revisión 2026-12-10, hallazgo MEDIO: artículo reactivado durante el barrido ----
+test('baja falsa: un articulo que se reactiva cuando el cursor ya lo paso no se manda como baja ni hay marcador', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-14',
+    existencias: { 1: '3.0000', 2: '3.0000' } });
+  p.deps.reloj = DE_DIA;
+  servidorNuevo(p);
+  const filas = [conCosto(2)];
+  conCostos(p, filas);
+  const leer = p.fuente.existencias;
+  const ids = [];
+  p.fuente.existencias = async (cursor, limite, extra) => {
+    const r = await leer(cursor, limite, extra);
+    if (cursor === '0') filas.unshift(conCosto(1));
+    return r;
+  };
+  const recomprobar = p.fuente.existenciasIds;
+  p.fuente.existenciasIds = async lista => { ids.push(...lista); return recomprobar(lista); };
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  assert.deepEqual(ids, ['1']);
+  const mandadasAhora = mandadas(p).flat();
+  assert.equal(mandadasAhora.some(e => e.art_id === '1' && e.existencia === null), false, 'no hay baja falsa');
+  assert.ok(lotesExistencias(p).every(l => !l.inventario_agente?.recorrido_completo), 'sin marcador esta vuelta');
+  assert.ok(p.mensajes.includes('BAJA_REACTIVADA'));
+  const estado = await cargar(p.archivo);
+  assert.equal(estado.existencias[1], '?', 'se reenvia en la siguiente corrida');
+  p.lotes.length = 0;
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  assert.deepEqual(mandadas(p).flat().map(e => [e.art_id, e.existencia]), [['1', '3.0000']]);
+});
+test('baja verdadera: la recomprobacion la confirma y la vuelta lleva marcador', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-14',
+    existencias: { 1: '3.0000', 2: '3.0000' } });
+  p.deps.reloj = DE_DIA;
+  servidorNuevo(p);
+  conCostos(p, [conCosto(2)]);
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  assert.deepEqual(mandadas(p).flat().map(e => [e.art_id, e.existencia]), [['2', '3.0000'], ['1', null]]);
+  assert.equal(lotesExistencias(p).at(-1).inventario_agente.recorrido_completo.articulos, 1);
+});
+
+// ---- Re-revisión 2026-12-10, hallazgo ALTO: una página posterior confirmaba costos rechazados en páginas anteriores ----
+test('rechazo de costos en la pagina 1 de 501: la pagina 2 va sin costos, nada de la 1 queda confirmado y se reenvia', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-14' });
+  p.deps.reloj = DE_DIA;
+  const gets = servidorNuevo(p);
+  const filas = Array.from({ length: 501 }, (_, i) => conCosto(i + 1));
+  conCostos(p, filas);
+  const fetch = p.deps.fetch;
+  let rechazos = 0;
+  p.deps.fetch = async (url, o) => {
+    // Respuestas mixtas: el primer lote con costos se rechaza; después el servidor acepta todo (con o sin costos).
+    if (o.method !== 'GET' && rechazos === 0) {
+      const lote = JSON.parse(o.body);
+      if (lote.inventario_agente !== undefined || (lote.existencias || []).some(e => e.costo)) {
+        rechazos++;
+        return { status: 400, json: async () => ({ codigo: 'PROPIEDAD_NO_DECLARADA' }) };
+      }
+    }
+    return fetch(url, o);
+  };
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  assert.equal(rechazos, 1);
+  const lotes = lotesExistencias(p);
+  assert.equal(lotes.length, 2, 'las dos paginas llegan');
+  assert.ok(lotes.every(l => l.inventario_agente === undefined), 'con costos apagados no viaja inventario_agente ni marcador');
+  assert.ok(lotes.every(l => l.existencias.every(e => e.costo === undefined)), 'la pagina 2 ya va en formato 1.0.0');
+  assert.ok(p.mensajes.includes('VUELTA_SIN_MARCA'));
+  assert.equal(p.mensajes.includes('VUELTA_COMPLETA_MANDADA'), false);
+  let estado = await cargar(p.archivo);
+  assert.equal(estado.pendiente, null);
+  assert.equal(Object.keys(estado.existencias).length, 501);
+  assert.deepEqual(estado.existencias_costos, {}, 'ninguna huella de costo de la pagina 1 (ni de la 2) queda confirmada');
+  // Siguiente corrida: el servidor ya acepta costos; se reenvían los 501 costos que nunca se confirmaron.
+  p.lotes.length = 0;
+  const antes = gets.length;
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  assert.equal(gets.length - antes, 1);
+  const reenviadas = lotesExistencias(p).flatMap(l => l.existencias);
+  assert.equal(reenviadas.length, 501);
+  assert.ok(reenviadas.every(e => e.costo), 'cada articulo vuelve a mandar su costo');
+  estado = await cargar(p.archivo);
+  assert.equal(Object.keys(estado.existencias_costos).length, 501);
 });

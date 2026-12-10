@@ -150,12 +150,13 @@ test('una venta ya recibida que pasa a público se quita de la ficha del cliente
   assert.equal(sqlite.prepare('SELECT count(*) n FROM sicar_detalles').get().n, 0);
 });
 
-test('la migración es idempotente, activa FK y crea las 33 tablas aisladas (con sicar_traspasos_omitidos, las tres de compras y sicar_avisos_vida)', t => {
+// 38 = 33 anteriores (con sicar_avisos_vida) + las cinco del inventario a costo (plan 2026-12-04).
+test('la migración es idempotente, activa FK y crea las 38 tablas aisladas (traspasos omitidos, compras, avisos de vida, inventario)', t => {
   const { sqlite } = prepararDB(t);
   const antes = foto(sqlite);
   require('./sicarRepositorio').crearRepositorioSicar(sqlite);
   assert.deepEqual(foto(sqlite), antes);
-  assert.equal(Object.keys(antes).length, 33);
+  assert.equal(Object.keys(antes).length, 38);
   assert.deepEqual(antes.sicar_esquema.map(fila => fila.version), [1, 2]);
   for (const tabla of ['sicar_llaves', 'sicar_vinculos', 'sicar_decisiones']) assert.deepEqual(antes[tabla], []);
   for (const tabla of ['sicar_estados', 'sicar_estados_historial']) assert.deepEqual(antes[tabla], []);

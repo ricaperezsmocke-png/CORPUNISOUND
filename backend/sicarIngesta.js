@@ -94,11 +94,66 @@ function validarProveedor(p) {
   }
 }
 
+// Costo de SICAR tal cual sale de la base (DECIMAL sin IVA): sin signo, sin exponente ni miles, entero canónico, hasta 12 decimales.
+const IMPORTE_COSTO = /^(?:0|[1-9]\d{0,19})(?:\.\d{1,12})?$/;
+const TASA_IMPUESTO = /^(?:0|[1-9]\d{0,2})(?:\.\d{1,6})?$/;
+const ESTADOS_COSTO = ['disponible', 'sin_columnas', 'invalido'];
+
+// Un impuesto asignado al artículo (articuloimpuesto -> impuesto), transportado como evidencia. El servidor aplica la regla.
+function validarImpuestoOriginal(i) {
+  objeto(i, ['imp_id', 'tasa', 'tras', 'status', 'tipo_factor']);
+  if (!esId(i.imp_id)) fallar('ID_INVALIDO');
+  if (typeof i.tasa !== 'string' || !TASA_IMPUESTO.test(i.tasa)) fallar('IMPORTE_INVALIDO');
+  if (i.tras !== 0 && i.tras !== 1) fallar();
+  if (!Number.isInteger(i.status) || i.status < -128 || i.status > 127) fallar();
+  texto(i.tipo_factor, 20, true);
+}
+
+// Costo opcional de una existencia (contrato inventario_costos_v1). Omitido = agente anterior; null explícito = error.
+function validarCostoInventario(c) {
+  if (!c || typeof c !== 'object' || Array.isArray(c)) fallar('COSTO_INVALIDO');
+  objeto(c, ['estado', 'pre_compra_prom', 'precio_compra', 'impuestos']);
+  if (!ESTADOS_COSTO.includes(c.estado)) fallar('ESTADO_INVALIDO');
+  for (const campo of ['pre_compra_prom', 'precio_compra', 'impuestos']) if (!Object.hasOwn(c, campo)) fallar('COSTO_INVALIDO');
+  for (const campo of ['pre_compra_prom', 'precio_compra']) {
+    const valor = c[campo];
+    if (valor === null) continue;
+    // Sin columnas o inválido nunca trae importe: sería un costo vigente disfrazado.
+    if (c.estado !== 'disponible') fallar('COSTO_INVALIDO');
+    if (typeof valor !== 'string' || valor.length > 32 || !IMPORTE_COSTO.test(valor)) fallar('IMPORTE_INVALIDO');
+  }
+  if (c.impuestos === null) return;
+  arreglo(c.impuestos, 8, 'imp_id');
+  c.impuestos.forEach(validarImpuestoOriginal);
+}
+
+/**
+ * Marcador de vuelta completa (contrato inventario_costos_v1, revisión 2026-12-09). Va en el ÚLTIMO lote de una vuelta
+ * completa de existencias y afirma: «entre iniciado_en y el captured_at de este lote mandé TODAS las existencias de la
+ * tienda; articulos = cuántas no nulas mandé en la vuelta». Sin él, el servidor nunca da el inventario por completo.
+ */
+const RECORRIDO_MAXIMO_MS = 24 * 3600 * 1000;
+const RECORRIDO_MAXIMO_ARTICULOS = 10000000;
+function validarRecorridoCompleto(body) {
+  const r = body.inventario_agente.recorrido_completo;
+  objeto(r, ['iniciado_en', 'articulos']);
+  fecha(r.iniciado_en);
+  if (!Number.isSafeInteger(r.articulos) || r.articulos < 0 || r.articulos > RECORRIDO_MAXIMO_ARTICULOS) fallar();
+  // Un marcador en un lote sin la colección de existencias no cierra ninguna vuelta.
+  if (!Array.isArray(body.existencias)) fallar('RECORRIDO_INVALIDO');
+  const duracion = Date.parse(body.captured_at) - Date.parse(r.iniciado_en);
+  if (!(duracion >= 0 && duracion <= RECORRIDO_MAXIMO_MS)) fallar('RECORRIDO_INVALIDO');
+}
+
 // Existencia de SICAR para la pantalla Existencias SICAR: art_id y cantidad como texto exacto con cuatro decimales; null = ya no vigente.
 function validarExistencia(e) {
-  objeto(e, ['art_id', 'existencia']);
+  objeto(e, ['art_id', 'existencia', 'costo']);
   if (!esId(e.art_id)) fallar('ID_INVALIDO');
-  if (e.existencia === null) return;
+  if (e.existencia === null) {
+    if (Object.hasOwn(e, 'costo')) fallar('COSTO_CONTRADICTORIO');
+    return;
+  }
+  if (Object.hasOwn(e, 'costo')) validarCostoInventario(e.costo);
   if (typeof e.existencia !== 'string' || !/^-?\d{1,16}\.\d{4}$/.test(e.existencia)) fallar('IMPORTE_INVALIDO');
   if (BigInt(e.existencia.replace('-', '').replace('.', '')) > BigInt(Number.MAX_SAFE_INTEGER)) fallar('IMPORTE_INVALIDO');
 }
@@ -234,7 +289,7 @@ function validarVenta(v, indice) {
 function validarSobreSicar(body) {
   objeto(body, ['schema_version', 'mapping_version', 'batch_id', 'sequence', 'captured_at', 'mode', 'window', 'clientes', 'ventas', 'articulos',
     'proveedores', 'existencias', 'cortes', 'mostrador', 'traspasos', 'traspasos_omitidos', 'compras', 'compras_omitidas',
-    'existencias_comparadas_en', 'existencias_omitidas']);
+    'existencias_comparadas_en', 'existencias_omitidas', 'inventario_agente']);
   if (body.schema_version !== 1) fallar('VERSION_NO_SOPORTADA', 400);
   if (typeof body.batch_id !== 'string' || !UUID.test(body.batch_id)) fallar('BATCH_INVALIDO', 400);
 }
@@ -271,6 +326,11 @@ function validarLoteSicar(body, mapping = 'ocosingo-f0-v1') {
   if (body.proveedores !== undefined) {
     arreglo(body.proveedores, 500, 'prv_id');
     body.proveedores.forEach((p, i) => enReferencia(`proveedores[${i}]`, () => validarProveedor(p)));
+  }
+  if (body.inventario_agente !== undefined) {
+    objeto(body.inventario_agente, ['version', 'recorrido_completo']);
+    if (typeof body.inventario_agente.version !== 'string' || !/^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(body.inventario_agente.version)) fallar();
+    if (Object.hasOwn(body.inventario_agente, 'recorrido_completo')) validarRecorridoCompleto(body);
   }
   if (body.existencias !== undefined) {
     arreglo(body.existencias, 500, 'art_id');
@@ -363,4 +423,4 @@ function crearControlSicar(reloj = Date.now) {
   };
 }
 
-module.exports = { validarLoteSicar, validarSobreSicar, crearLlaveSicar, autenticarLlaveSicar, crearControlSicar, hashSicar, UUID };
+module.exports = { validarLoteSicar, validarSobreSicar, validarCostoInventario, validarImpuestoOriginal, crearLlaveSicar, autenticarLlaveSicar, crearControlSicar, hashSicar, UUID };

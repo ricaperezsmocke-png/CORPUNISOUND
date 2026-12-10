@@ -412,3 +412,237 @@ test('agente → ruta real: una corrida sin cambios con aviso_de_vida deja el av
   const { leerAvisoVida } = require('../backend/sicarRepositorio');
   assert.equal(leerAvisoVida(sqlite, 6)?.comparadas_en, new Date(instante).toISOString());
 });
+
+// ---- Tarea 11 (plan 2026-12-04): matriz agente 1.1.0 contra servidor nuevo, viejo y revertido, por la ruta real ----
+const { crearRepositorioInventario } = require('../backend/sicarInventarioRepositorio');
+const { resumirInventario, CRITERIO_SICAR4 } = require('../backend/tableroInventario');
+// Ruta real del agente con GET de estado y POST de lotes. viejo() = servidor anterior a inventario_costos_v1: su GET no trae
+// capacidades y rechaza con 400 PROPIEDAD_NO_DECLARADA lo de 1.1.0, igual que el validador estricto de entonces.
+function servidorReal(sucursal = 4) {
+  const sqlite = new Database(':memory:');
+  const repo = crearRepositorioSicar(sqlite);
+  const llave = crearLlaveSicar(repo, sucursal, 961).llave;
+  let ruta;
+  registrarAgenteSicar({ use: (_, handler) => { ruta = handler; } }, { repo, mantenimiento: { estaActivo: () => false } });
+  const modo = { viejo: false };
+  const llamar = (url, opciones) => new Promise(resolve => {
+    const get = opciones.method === 'GET';
+    const req = Readable.from(get ? [] : [Buffer.from(opciones.body, 'utf8')]);
+    Object.assign(req, { method: get ? 'GET' : 'POST', path: get ? '/v1/estado' : '/v1/lotes', socket: { remoteAddress: '127.0.0.1' },
+      headers: { authorization: opciones.headers.Authorization, ...(get ? {} : { 'content-type': opciones.headers['Content-Type'] }) } });
+    const res = new EventEmitter();
+    res.destroyed = false;
+    res.set = () => res;
+    res.status = status => { res.codigo = status; return res; };
+    res.json = datos => { res.emit('close'); resolve({ status: res.codigo, json: async () => datos }); };
+    ruta(req, res);
+  });
+  const peticiones = [];
+  const fetch = async (url, opciones) => {
+    peticiones.push(opciones.method === 'GET' ? 'GET' : JSON.parse(opciones.body));
+    if (modo.viejo && opciones.method !== 'GET') {
+      const lote = JSON.parse(opciones.body);
+      if (lote.inventario_agente !== undefined || (lote.existencias || []).some(e => Object.hasOwn(e, 'costo'))) {
+        return { status: 400, json: async () => ({ codigo: 'PROPIEDAD_NO_DECLARADA', error: 'Solicitud SICAR rechazada.' }) };
+      }
+    }
+    const r = await llamar(url, opciones);
+    if (modo.viejo && opciones.method === 'GET') {
+      const { capacidades, ...resto } = await r.json();
+      return { status: r.status, json: async () => resto };
+    }
+    return r;
+  };
+  return { sqlite, repo, llave, fetch, modo, peticiones, inventario: crearRepositorioInventario(sqlite) };
+}
+const IVA16 = { imp_id: '1', tasa: '16.000000', tras: 1, status: 1, tipoFactor: 'Tasa' };
+const filaCosto = (n, existencia = '2.0000', prom = '100.000') => ({ art_id: String(n), existencia, preCompraProm: prom,
+  precioCompra: '120.000', impuestos: [IVA16] });
+function fuenteExistencias(filas) {
+  const vacia = async () => ({ filas: [], clientes: [], detalles: [] });
+  return { tamano: 100, validar: async () => {}, tope: async () => '0', clientes: async () => [], ventas: vacia, historial: async () => [],
+    clientesIds: async () => [], porIds: vacia, existenciasDisponibles: true, costosDisponibles: true,
+    existencias: async (cursor, limite, opciones) => filas.filter(f => BigInt(f.art_id) > BigInt(cursor)).slice(0, limite)
+      .map(f => (opciones?.costos ? f : { art_id: f.art_id, existencia: f.existencia })) };
+}
+async function estadoTemporal(t, extra = {}) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sicar-costos-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const archivo = path.join(dir, 'estado.json');
+  await guardar(archivo, { ...inicial(), fase: 'incremental', ...extra });
+  return archivo;
+}
+function resumen(s, sucursal, ahora) {
+  return resumirInventario({ sucursales: [{ id: sucursal, nombre: 'Tienda' }], filas: s.inventario.leerBaseInventario(sucursal),
+    agentes: s.inventario.leerAgentes(), ahora: new Date(ahora), criterioConfirmado: CRITERIO_SICAR4 }).tiendas[0];
+}
+test('agente 1.1.0 → servidor nuevo: costos, version y vuelta completa; la tienda queda valuada y sin pendientes', async t => {
+  const s = servidorReal(4);
+  t.after(() => s.sqlite.close());
+  const filas = Array.from({ length: 620 }, (_, i) => filaCosto(i + 1, i === 0 ? '0.0000' : i === 1 ? '-3.0000' : '2.0000'));
+  const archivo = await estadoTemporal(t);
+  // En el pasado respecto al reloj real: el servidor ignora una vuelta que «empieza» más de 10 min después de su hora.
+  let ahora = Date.parse('2026-11-01T15:00:00Z');
+  const deps = { fuente: fuenteExistencias(filas), fetch: s.fetch, esperar: async () => {}, reloj: () => (ahora += 1000), log: () => {} };
+  await ejecutar(archivo, { llave: s.llave, existencias: true }, deps);
+  const [agente] = s.inventario.leerAgentes();
+  assert.equal(agente.version, require('./package.json').version);
+  assert.equal(agente.recorrido_articulos, 620);
+  assert.ok(agente.recorrido_recibido_en);
+  assert.equal(s.sqlite.prepare('SELECT count(*) n FROM sicar_inventario_costos WHERE sucursal_id = 4').get().n, 620);
+  assert.deepEqual(s.sqlite.prepare('SELECT pre_compra_prom, precio_compra, impuestos FROM sicar_inventario_costos WHERE art_id = ?').get('9'),
+    { pre_compra_prom: '100.000', precio_compra: '120.000', impuestos: '[{"imp_id":"1","tasa":"16.000000","tras":1,"status":1,"tipo_factor":"Tasa"}]' });
+  const tienda = resumen(s, 4, ahora);
+  assert.equal(tienda.motivos.includes('recorrido_incompleto'), false, JSON.stringify(tienda.motivos));
+  assert.equal(tienda.estado, 'valuado', JSON.stringify(tienda.motivos));
+  assert.equal(tienda.total_centavos, String(618 * 2 * 11600), '100 sin IVA x 1.16 x 2 piezas; cero y negativo no suman');
+  // Un artículo deja de ser vigente: su baja (null) lo saca y la vuelta siguiente sigue completa.
+  filas.splice(5, 1);
+  ahora += 24 * 3600 * 1000;
+  await ejecutar(archivo, { llave: s.llave, existencias: true }, deps);
+  assert.equal(s.sqlite.prepare('SELECT count(*) n FROM sicar_existencias WHERE sucursal_id = 4 AND art_id = ?').get('6').n, 0);
+  assert.equal(s.inventario.leerAgentes()[0].recorrido_articulos, 619);
+  const despues = resumen(s, 4, ahora);
+  assert.equal(despues.estado, 'valuado', JSON.stringify(despues.motivos));
+  assert.equal((await cargar(archivo)).detenido, null);
+});
+test('agente 1.1.0 → servidor viejo: manda el sobre de 1.0.0 y el servidor lo acepta', async t => {
+  const s = servidorReal(4);
+  t.after(() => s.sqlite.close());
+  s.modo.viejo = true;
+  const archivo = await estadoTemporal(t);
+  const deps = { fuente: fuenteExistencias([filaCosto(1), filaCosto(2)]), fetch: s.fetch, esperar: async () => {},
+    reloj: () => Date.parse('2026-12-09T15:00:00Z'), log: () => {} };
+  await ejecutar(archivo, { llave: s.llave, existencias: true }, deps);
+  const lotes = s.peticiones.filter(x => x !== 'GET');
+  assert.equal(lotes.length, 1);
+  assert.equal(Object.hasOwn(lotes[0], 'inventario_agente'), false);
+  assert.ok(lotes[0].existencias.every(e => !Object.hasOwn(e, 'costo')));
+  assert.equal(s.repo.listarExistencias().length, 2);
+  assert.equal((await cargar(archivo)).detenido, null);
+});
+test('servidor revertido con lote enriquecido pendiente: baja a formato viejo con batch nuevo y misma secuencia, sin bucles', async t => {
+  const s = servidorReal(4);
+  t.after(() => s.sqlite.close());
+  const archivo = await estadoTemporal(t, { existencias_dia: '2026-12-09' });
+  const mensajes = [];
+  const deps = { fuente: fuenteExistencias([filaCosto(1), filaCosto(2)]), fetch: s.fetch, esperar: async () => {},
+    reloj: () => Date.parse('2026-12-09T15:00:00Z'), log: m => mensajes.push(m), intentos: 1 };
+  // Servidor nuevo, pero el lote no llega (red): queda pendiente enriquecido.
+  const fetch = s.fetch;
+  deps.fetch = async (url, o) => { if (o.method !== 'GET') throw new Error('red'); return fetch(url, o); };
+  await ejecutar(archivo, { llave: s.llave, existencias: true }, deps);
+  const pendiente = JSON.parse((await cargar(archivo)).pendiente.bytes);
+  assert.ok(pendiente.existencias.every(e => e.costo));
+  // Se revierte el servidor y la tienda vuelve a correr.
+  s.modo.viejo = true;
+  deps.fetch = fetch;
+  s.peticiones.length = 0;
+  await ejecutar(archivo, { llave: s.llave, existencias: true }, { ...deps, intentos: 3 });
+  const lotes = s.peticiones.filter(x => x !== 'GET');
+  assert.equal(lotes.length, 2, 'el enriquecido (400) y el mismo en formato viejo');
+  assert.equal(lotes[1].sequence, pendiente.sequence);
+  assert.notEqual(lotes[1].batch_id, pendiente.batch_id);
+  assert.equal(Object.hasOwn(lotes[1], 'inventario_agente'), false);
+  assert.deepEqual(lotes[1].existencias, pendiente.existencias.map(({ art_id, existencia }) => ({ art_id, existencia })));
+  assert.equal(s.peticiones.filter(x => x === 'GET').length, 1, 'una consulta para confirmar, ninguna mas en la corrida');
+  assert.ok(mensajes.includes('COSTOS_DEGRADADOS'));
+  let estado = await cargar(archivo);
+  assert.equal(estado.detenido, null);
+  assert.equal(estado.pendiente, null);
+  assert.deepEqual(estado.existencias_costos, {}, 'costos sin confirmar');
+  assert.deepEqual(estado.existencias, { 1: '2.0000', 2: '2.0000' });
+  // Vuelve el servidor nuevo: los costos se mandan porque quedaron sin confirmar.
+  s.modo.viejo = false;
+  s.peticiones.length = 0;
+  await ejecutar(archivo, { llave: s.llave, existencias: true }, deps);
+  const otra = s.peticiones.filter(x => x !== 'GET');
+  assert.equal(otra.length, 1);
+  assert.ok(otra[0].existencias.every(e => e.costo?.estado === 'disponible'));
+  estado = await cargar(archivo);
+  assert.equal(Object.keys(estado.existencias_costos).length, 2);
+});
+test('servidor revertido con ACK perdido: el lote ya aceptado se resuelve con 409 y renumeracion, sin detener', async t => {
+  const s = servidorReal(4);
+  t.after(() => s.sqlite.close());
+  const archivo = await estadoTemporal(t, { existencias_dia: '2026-12-09' });
+  const deps = { fuente: fuenteExistencias([filaCosto(1)]), esperar: async () => {}, reloj: () => Date.parse('2026-12-09T15:00:00Z'),
+    log: () => {}, intentos: 1 };
+  deps.fetch = async (url, o) => { const r = await s.fetch(url, o); if (o.method !== 'GET') throw new Error('ACK perdido'); return r; };
+  await ejecutar(archivo, { llave: s.llave, existencias: true }, deps);
+  const pendiente = JSON.parse((await cargar(archivo)).pendiente.bytes);
+  assert.equal(s.repo.estado(4).siguiente_secuencia, String(BigInt(pendiente.sequence) + 1n), 'el servidor si lo acepto');
+  s.modo.viejo = true;
+  s.peticiones.length = 0;
+  await ejecutar(archivo, { llave: s.llave, existencias: true }, { ...deps, fetch: s.fetch, intentos: 3 });
+  const estado = await cargar(archivo);
+  assert.equal(estado.detenido, null);
+  assert.equal(estado.pendiente, null);
+  const lotes = s.peticiones.filter(x => x !== 'GET');
+  assert.ok(lotes.length >= 3, 'enriquecido 400, legado 409, legado renumerado 200');
+  assert.equal(lotes.at(-1).sequence, String(BigInt(pendiente.sequence) + 1n));
+  assert.equal(Object.hasOwn(lotes.at(-1), 'inventario_agente'), false);
+});
+test('400 PROPIEDAD_NO_DECLARADA con la capacidad aun anunciada baja a legado sin detener; 422 y lote mixto se detienen', async t => {
+  const { enviarPendiente } = require('./envio');
+  const archivo = await estadoTemporal(t);
+  const lote = { ...require('./formato').sobre('3', 'incremental', new Date('2026-12-09T15:00:00Z')),
+    existencias: [{ art_id: '1', existencia: '1.0000', costo: { estado: 'sin_columnas', pre_compra_prom: null, precio_compra: null, impuestos: null } }],
+    inventario_agente: { version: '1.1.0' } };
+  const preparar = async extra => {
+    const estado = { ...inicial(), fase: 'incremental', siguiente_secuencia: '3',
+      pendiente: { bytes: JSON.stringify({ ...lote, ...extra }), cambios: {} } };
+    await guardar(archivo, estado);
+    return estado;
+  };
+  const responder = (post, get) => async (url, o) => (o.method === 'GET' ? get : post);
+  const anunciada = { status: 200, json: async () => ({ capacidades: ['inventario_costos_v1'] }) };
+  const rechazo = { status: 400, json: async () => ({ codigo: 'PROPIEDAD_NO_DECLARADA' }) };
+  const mensajes = [];
+  let estado = await preparar({});
+  const negociacion = { costos: true };
+  const posts = [];
+  const legado = async (url, o) => {
+    if (o.method === 'GET') return anunciada;
+    const l = JSON.parse(o.body);
+    posts.push(l);
+    return l.inventario_agente ? rechazo : { status: 200, json: async () => ({ next_sequence: '4' }) };
+  };
+  assert.equal(await enviarPendiente(archivo, estado, { llave: 'k' }, { fetch: legado, esperar: async () => {},
+    reloj: () => 1, log: m => mensajes.push(m), negociacion }), true);
+  assert.equal(posts.length, 2, 'una bajada, sin bucle');
+  assert.equal(posts[1].sequence, '3');
+  assert.notEqual(posts[1].batch_id, posts[0].batch_id);
+  assert.ok(posts[1].existencias.every(e => !Object.hasOwn(e, 'costo')) && !Object.hasOwn(posts[1], 'inventario_agente'));
+  assert.equal(negociacion.costos, false, 'sin costos el resto de la corrida');
+  assert.equal(estado.detenido, null);
+  assert.ok(mensajes.includes('COSTOS_RECHAZADOS'));
+  // Un lote legado que aun asi recibe 400 ya no entra a la bajada: se detiene como siempre (sin bucle).
+  estado = await preparar({});
+  await assert.rejects(enviarPendiente(archivo, estado, { llave: 'k' }, { fetch: responder(rechazo, anunciada), esperar: async () => {},
+    reloj: () => 1 }), /HTTP_400/);
+  estado = await preparar({});
+  await assert.rejects(enviarPendiente(archivo, estado, { llave: 'k' }, { fetch: responder({ status: 422, json: async () => ({}) },
+    anunciada), esperar: async () => {}, reloj: () => 1 }), /HTTP_422/);
+  const sinCapacidad = { status: 200, json: async () => ({}) };
+  estado = await preparar({ ventas: [{ ven_id: '9', estado: 'excluida' }] });
+  await assert.rejects(enviarPendiente(archivo, estado, { llave: 'k' }, { fetch: responder(rechazo, sinCapacidad), esperar: async () => {},
+    reloj: () => 1 }), /HTTP_400/, 'contenido mixto: no se toca');
+});
+test('recibo con aviso_inventario o aviso_vida queda en el registro', async t => {
+  const { enviarPendiente } = require('./envio');
+  const { registrar } = require('./estado');
+  const archivo = await estadoTemporal(t);
+  for (const [datos, esperado] of [[{ aviso_inventario: 'RELOJ_TIENDA_ADELANTADO' }, ['RELOJ_TIENDA_ADELANTADO']],
+    [{ aviso_inventario: 'VUELTA_ANTERIOR_IGNORADA' }, ['VUELTA_ANTERIOR_IGNORADA']],
+    [{ aviso_inventario: 'OTRO<script>' }, ['AVISO_INVENTARIO_DESCONOCIDO']],
+    [{ aviso_vida: 'RELOJ_ADELANTADO' }, ['AVISO_VIDA_RELOJ_ADELANTADO']], [{}, []]]) {
+    const estado = { ...inicial(), siguiente_secuencia: '1',
+      pendiente: { bytes: JSON.stringify(require('./formato').sobre('1', 'incremental', new Date())), cambios: {} } };
+    await guardar(archivo, estado);
+    const lineas = [];
+    await enviarPendiente(archivo, estado, { llave: 'k' }, { fetch: async () => ({ status: 200, json: async () => ({ next_sequence: '2', ...datos }) }),
+      esperar: async () => {}, reloj: () => 1, log: registrar(x => lineas.push(x)) });
+    assert.deepEqual(lineas.filter(x => x !== 'LOTE_CONFIRMADO'), esperado);
+  }
+});

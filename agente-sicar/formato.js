@@ -1,4 +1,4 @@
-const { randomUUID } = require('node:crypto');
+const { randomUUID, createHash } = require('node:crypto');
 const PUBLICOS = Object.freeze(['1', '2', '3', '13', '21', '33', '4566', '4567', '4572']);
 const ZONA = 'America/Mexico_City';
 function id(valor) {
@@ -371,5 +371,71 @@ function fechaCancelacion(valor) {
     return null;
   }
 }
+// ---- Costo de inventario (contrato inventario_costos_v1, agente 1.1.0) ----
+// articulo.preCompraProm / precioCompra: DECIMAL(20,3) SIN IVA (confirmado en Innotec, 2026-12-04). Viajan como texto, tal
+// cual, nunca como número: mismo patrón que acepta el servidor (sicarIngesta.js). El servidor aplica el IVA, no el agente.
+const IMPORTE_COSTO = /^(?:0|[1-9]\d{0,19})(?:\.\d{1,12})?$/;
+const TASA_IMPUESTO = /^(?:0|[1-9]\d{0,2})(?:\.\d{1,6})?$/;
+const MAXIMO_IMPUESTOS = 8;
+const importeCosto = valor => (valor === null || valor === undefined ? null
+  : typeof valor === 'string' && valor.length <= 32 && IMPORTE_COSTO.test(valor) ? valor : undefined);
+// tras/status llegan de MySQL como número, texto o BIT (Buffer de un byte): se normalizan a entero o se rechazan.
+function entero(valor) {
+  if (Buffer.isBuffer(valor)) return valor.length === 1 ? valor[0] : undefined;
+  if (typeof valor === 'number') return Number.isInteger(valor) ? valor : undefined;
+  if (typeof valor === 'string' && /^-?\d{1,3}$/.test(valor)) return Number(valor);
+  return undefined;
+}
+// Todas las filas asignadas al artículo (también borradas o retenidas): el servidor decide cuáles valen. Una fila rara
+// invalida la lista completa (null): mandarla tumbaría el lote entero (422) con ventas y todo.
+function impuestosSeguros(filas) {
+  if (filas === null || filas === undefined) return null;
+  if (!Array.isArray(filas)) return undefined;
+  const vistos = new Map();
+  for (const f of filas) {
+    let imp_id;
+    try { imp_id = id(f?.imp_id); } catch { return undefined; }
+    const tras = entero(f.tras), status = entero(f.status);
+    const tipo = f.tipoFactor ?? null;
+    if (typeof f.tasa !== 'string' || !TASA_IMPUESTO.test(f.tasa) || (tras !== 0 && tras !== 1)
+      || status === undefined || status < -128 || status > 127) return undefined;
+    if (tipo !== null && (typeof tipo !== 'string' || tipo.length > 20 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffd]/u.test(tipo))) {
+      return undefined;
+    }
+    if (!vistos.has(imp_id)) vistos.set(imp_id, { imp_id, tasa: f.tasa, tras, status, tipo_factor: tipo });
+  }
+  if (vistos.size > MAXIMO_IMPUESTOS) return undefined;
+  return [...vistos.values()];
+}
+// Costo de una existencia. Sin columnas confirmadas: sin_columnas. Un importe raro: invalido, sin importes (la cantidad
+// se manda igual). Devuelve { costo, aviso }; aviso = { art_id, codigo } para el registro, nunca con importes.
+function costoSeguro(fila, disponibles) {
+  const art_id = id(fila?.art_id);
+  if (!disponibles) return { costo: { estado: 'sin_columnas', pre_compra_prom: null, precio_compra: null, impuestos: null }, aviso: null };
+  let impuestos = impuestosSeguros(fila.impuestos), aviso = null;
+  if (impuestos === undefined) { impuestos = null; aviso = { art_id, codigo: 'IMPUESTOS_INVALIDOS' }; }
+  const promedio = importeCosto(fila.preCompraProm), ultima = importeCosto(fila.precioCompra);
+  if (promedio === undefined || ultima === undefined) {
+    return { costo: { estado: 'invalido', pre_compra_prom: null, precio_compra: null, impuestos }, aviso: { art_id, codigo: 'COSTO_INVALIDO' } };
+  }
+  return { costo: { estado: 'disponible', pre_compra_prom: promedio, precio_compra: ultima, impuestos }, aviso };
+}
+// Qué costo usaría el tablero (mismo criterio que el servidor): promedio positivo; si no, última compra positiva; cero
+// o nada = sin costo (decisión de Victor 2026-12-04). Solo para el diagnóstico: el agente manda ambos.
+function seleccionarCosto(fila) {
+  const positivo = valor => { const v = importeCosto(valor); return typeof v === 'string' && /[1-9]/.test(v); };
+  if (positivo(fila?.preCompraProm)) return 'preCompraProm';
+  if (positivo(fila?.precioCompra)) return 'precioCompra';
+  return null;
+}
+// Huella de un costo tal como se manda: impuestos ordenados por imp_id para que el orden de SICAR no cuente como cambio.
+function huellaCosto(costo) {
+  const impuestos = costo.impuestos === null ? null : [...costo.impuestos]
+    .sort((a, b) => (BigInt(a.imp_id) < BigInt(b.imp_id) ? -1 : 1))
+    .map(i => [i.imp_id, i.tasa, i.tras, i.status, i.tipo_factor ?? null]);
+  const texto = JSON.stringify([costo.estado, costo.pre_compra_prom, costo.precio_compra, impuestos]);
+  return createHash('sha256').update(texto).digest('hex').slice(0, 16);
+}
 module.exports = { PUBLICOS, esPublico, id, decimal, cliente, venta, sobre, cabe, esHorarioHistorico, DATOS_RAROS, clienteSeguro, ventaSegura, articuloSeguro,
-  proveedorSeguro, existenciaSegura, corteSeguro, traspasoSeguro, traspasoConFechaInvalida, compraSegura };
+  proveedorSeguro, existenciaSegura, corteSeguro, traspasoSeguro, traspasoConFechaInvalida, compraSegura,
+  costoSeguro, seleccionarCosto, huellaCosto };
