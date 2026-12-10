@@ -2531,3 +2531,47 @@ test('baja verdadera: la recomprobacion la confirma y la vuelta lleva marcador',
   assert.deepEqual(mandadas(p).flat().map(e => [e.art_id, e.existencia]), [['2', '3.0000'], ['1', null]]);
   assert.equal(lotesExistencias(p).at(-1).inventario_agente.recorrido_completo.articulos, 1);
 });
+
+// ---- Re-revisión 2026-12-10, hallazgo ALTO: una página posterior confirmaba costos rechazados en páginas anteriores ----
+test('rechazo de costos en la pagina 1 de 501: la pagina 2 va sin costos, nada de la 1 queda confirmado y se reenvia', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-14' });
+  p.deps.reloj = DE_DIA;
+  const gets = servidorNuevo(p);
+  const filas = Array.from({ length: 501 }, (_, i) => conCosto(i + 1));
+  conCostos(p, filas);
+  const fetch = p.deps.fetch;
+  let rechazos = 0;
+  p.deps.fetch = async (url, o) => {
+    // Respuestas mixtas: el primer lote con costos se rechaza; después el servidor acepta todo (con o sin costos).
+    if (o.method !== 'GET' && rechazos === 0) {
+      const lote = JSON.parse(o.body);
+      if (lote.inventario_agente !== undefined || (lote.existencias || []).some(e => e.costo)) {
+        rechazos++;
+        return { status: 400, json: async () => ({ codigo: 'PROPIEDAD_NO_DECLARADA' }) };
+      }
+    }
+    return fetch(url, o);
+  };
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  assert.equal(rechazos, 1);
+  const lotes = lotesExistencias(p);
+  assert.equal(lotes.length, 2, 'las dos paginas llegan');
+  assert.ok(lotes.every(l => l.inventario_agente === undefined), 'con costos apagados no viaja inventario_agente ni marcador');
+  assert.ok(lotes.every(l => l.existencias.every(e => e.costo === undefined)), 'la pagina 2 ya va en formato 1.0.0');
+  assert.ok(p.mensajes.includes('VUELTA_SIN_MARCA'));
+  assert.equal(p.mensajes.includes('VUELTA_COMPLETA_MANDADA'), false);
+  let estado = await cargar(p.archivo);
+  assert.equal(estado.pendiente, null);
+  assert.equal(Object.keys(estado.existencias).length, 501);
+  assert.deepEqual(estado.existencias_costos, {}, 'ninguna huella de costo de la pagina 1 (ni de la 2) queda confirmada');
+  // Siguiente corrida: el servidor ya acepta costos; se reenvían los 501 costos que nunca se confirmaron.
+  p.lotes.length = 0;
+  const antes = gets.length;
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  assert.equal(gets.length - antes, 1);
+  const reenviadas = lotesExistencias(p).flatMap(l => l.existencias);
+  assert.equal(reenviadas.length, 501);
+  assert.ok(reenviadas.every(e => e.costo), 'cada articulo vuelve a mandar su costo');
+  estado = await cargar(p.archivo);
+  assert.equal(Object.keys(estado.existencias_costos).length, 501);
+});

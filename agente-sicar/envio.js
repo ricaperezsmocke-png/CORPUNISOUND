@@ -138,4 +138,4 @@ async function enviarPendiente(archivo, estado, config, deps = {}) {
   }
   return !estado.pendiente;
 }
-module.exports = { enviarPendiente, consultarCapacidades, CAPACIDAD_COSTOS };
+module.exports = { enviarPendiente, consultarCapacidades, CAPACIDAD_COSTOS, bajarALegado, enriquecido };

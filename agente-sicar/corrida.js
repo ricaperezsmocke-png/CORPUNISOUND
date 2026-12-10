@@ -3,7 +3,7 @@ const { createHash } = require('node:crypto');
 const { cargar, guardar, bloquear, LIMITE_AVISOS } = require('./estado');
 const { cliente, venta, esPublico, sobre, cabe, esHorarioHistorico, id, clienteSeguro, ventaSegura, articuloSeguro,
   proveedorSeguro, existenciaSegura, corteSeguro, traspasoSeguro, compraSegura, costoSeguro, huellaCosto } = require('./formato');
-const { enviarPendiente, consultarCapacidades } = require('./envio');
+const { enviarPendiente, consultarCapacidades, bajarALegado, enriquecido } = require('./envio');
 // Versión que se anuncia en inventario_agente (solo con un servidor que anuncia inventario_costos_v1).
 const VERSION = require('./package.json').version;
 const MAXIMO_LOTES_POR_CORRIDA = 300;
@@ -275,6 +275,9 @@ async function ejecutar(archivo, config, deps) {
         for (const m of actual.mostrador || []) mostrador[m.ven_id] = true;
         estado.pendiente = { bytes: JSON.stringify(actual), ...(pedidos ? { reenvio: pedidos } : {}),
           cambios: { enviadas, ...(mostrador ? { mostrador_enviadas: mostrador } : {}), ...(i === grupos.length - 1 ? cambios : {}) } };
+        // Re-revisión 2026-12-10: si un grupo anterior de esta corrida bajó los costos, los grupos ya preparados con costos
+        // salen en formato 1.0.0 y no confirman huellas de costo.
+        if (negociacion.costos === false && enriquecido(actual)) estado.pendiente = bajarALegado(estado.pendiente);
         await guardar(archivo, estado);
         if (!await enviarPendiente(archivo, estado, config, envio)) return false;
       }
@@ -503,27 +506,39 @@ async function ejecutar(archivo, config, deps) {
       const recorrido = marcar ? { iniciado_en: iniciadoEn, articulos: actuales.size } : null;
       // Un tramo = un lote: transmitir() aplica sus cambios solo cuando el servidor confirma el último grupo de la llamada,
       // así el mapa local nunca guarda algo que el servidor no recibió.
-      let mapa = { ...confirmadas }, firmas = { ...huellas };
+      let mapa = { ...confirmadas }, firmas;
+      // Re-revisión 2026-12-10: cada tramo consulta la negociación VIGENTE (un rechazo la apaga a media vuelta) y sus huellas
+      // parten de las que el servidor ya CONFIRMÓ con costo: una página bajada a 1.0.0 no confirma huellas, ni suyas ni de
+      // las anteriores. Una vuelta degradada en cualquier punto no lleva marcador.
+      let degradada = false, marcada = false;
       // La reactivada se marca '?' (nunca coincide con un valor real): la siguiente corrida la manda con su valor.
       for (const art_id of reactivadas) mapa[art_id] = '?';
       for (let i = 0; i < items.length || (i === 0 && completa); i += EXISTENCIAS_POR_LOTE) {
         const tramo = items.slice(i, i + EXISTENCIAS_POR_LOTE);
+        const vigente = costos && negociacion.costos === true;
+        if (costos && !vigente) degradada = true;
         mapa = { ...mapa };
-        firmas = { ...firmas };
+        firmas = { ...estado.existencias_costos };
         for (const { art_id, existencia } of tramo) {
           if (existencia === null) { delete mapa[art_id]; delete firmas[art_id]; continue; }
           mapa[art_id] = existencia;
-          if (costos) firmas[art_id] = actuales.get(art_id).huella;
+          if (vigente) firmas[art_id] = actuales.get(art_id).huella;
         }
         const ultimo = i + EXISTENCIAS_POR_LOTE >= items.length;
         const cambios = { existencias: mapa, existencias_costos: firmas, ...(ultimo && completa ? { existencias_dia: hoy } : {}) };
-        const agente = costos ? { agente: VERSION } : {};
-        const elementos = tramo.map(existencia => ({ existencia, ...agente }));
+        const agente = vigente ? { agente: VERSION } : {};
+        const elementos = tramo.map(({ costo, ...existencia }) => ({ existencia: vigente ? { ...existencia, costo } : existencia,
+          ...agente }));
         if (ultimo && aviso) elementos.push({ aviso_vida: aviso });
-        if (ultimo && recorrido) elementos.push({ recorrido, ...agente });
+        const conMarca = ultimo && recorrido && vigente && !degradada;
+        if (conMarca) elementos.push({ recorrido, ...agente });
         if (!await transmitir(elementos, cambios, 'incremental')) return false;
+        // El servidor pudo bajar este mismo tramo a 1.0.0 (sin marcador ni huellas): la vuelta queda degradada.
+        if (vigente && negociacion.costos !== true) degradada = true;
+        else if (conMarca) marcada = true;
       }
-      if (recorrido) log('VUELTA_COMPLETA_MANDADA');
+      if (marcada) log('VUELTA_COMPLETA_MANDADA');
+      else if (recorrido && degradada) avisarUnaVez('VUELTA_SIN_MARCA');
       return true;
     }
     const existenciasListas = await mandarExistencias();

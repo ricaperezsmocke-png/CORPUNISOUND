@@ -230,7 +230,8 @@ estado y tipo de factor). **El agente no calcula el IVA ni elige el costo**: eso
   que ya no los anuncia, el agente reenvía ese mismo paquete sin costos (`COSTOS_DEGRADADOS`), sin perder piezas ni
   saltarse números. Si el servidor todavía los anuncia (por ejemplo, a mitad de una publicación), hace
   lo mismo y queda `COSTOS_RECHAZADOS`. En los dos casos el resto de esa corrida va sin costos (cortes, traspasos y
-  compras salen normal) y la siguiente corrida vuelve a preguntar y reenvía los costos que no se confirmaron.
+  compras salen normal). Solo cuentan como confirmados los costos que el servidor aceptó; esa vuelta no lleva la marca
+  completa (`VUELTA_SIN_MARCA`) y la siguiente corrida vuelve a preguntar y reenvía todos los costos que no se confirmaron.
 - El registro nunca trae importes, solo números de artículo y códigos.
 
 ### Cortes de caja
@@ -433,19 +434,19 @@ En CORPUNISOUND → CRM → SICAR se ven los envíos recibidos.
 | `CORTE_OMITIDO cor_id=… codigo=…` | Un corte con un dato que el agente no sabe leer. **Se saltó** y no aparece en CORPUNISOUND. | Avisar con la línea del registro. |
 | `CORTES_NO_DISPONIBLES` | `"cortes": true` pero no encontró las columnas de cortes. Sale en cada corrida. Todo lo demás sigue normal. | Correr `--verificar` y ajustar `COLUMNAS_CORTES`, o apagar `"cortes"`. |
 | `COSTOS_ACTIVOS` | (1.1.0) El servidor acepta costos: se mandan con las existencias. Sale una vez al día. | Nada. |
-| `COSTOS_NO_ANUNCIADOS` | (1.1.0) El servidor no anuncia costos (es anterior, o no se le pudo preguntar): se manda como 1.0.0. Sale una vez al día. | Nada si el servidor nuevo aún no se publica. Si ya se publicó y sigue saliendo varios días, avisar. |
+| `COSTOS_NO_ANUNCIADOS` | (1.1.0) El servidor no anuncia costos (o no se le pudo preguntar): sale como 1.0.0. Una vez al día. | Si el servidor nuevo ya se publicó y sigue días, avisar. |
 | `CAPACIDADES_NO_DISPONIBLES` | (1.1.0) No se pudo preguntar al servidor si acepta costos (internet). Esta corrida va sin costos. | Nada. |
 | `COSTOS_SIN_COLUMNAS` | (1.1.0) A este SICAR le falta una columna de costo. Las piezas se mandan; el costo, no. | Correr `--verificar-costos` y avisar. |
 | `COSTO_INVALIDO art_id=…` / `IMPUESTOS_INVALIDOS art_id=…` | (1.1.0) Un costo o un impuesto raro en ese artículo. La existencia sí se mandó. | Revisar el costo de ese artículo en SICAR. |
 | `VUELTA_COMPLETA_MANDADA` | (1.1.0) Se mandó la vuelta diaria completa con su marca. | Nada. |
-| `VUELTA_SIN_MARCA` | (1.1.0) La vuelta diaria se mandó, pero algún artículo se saltó por un dato raro o se reactivó a media lectura: hoy la tienda no tendrá total definitivo. | Revisar los `EXISTENCIA_OMITIDA` del registro en SICAR. Si solo hubo `BAJA_REACTIVADA`, nada: mañana se corrige sola. |
-| `BAJA_REACTIVADA art_id=…` | Un artículo parecía dado de baja, pero al volver a preguntarle a SICAR estaba vigente (se reactivó mientras el agente leía). No se mandó la baja; se manda su existencia en la siguiente corrida. | Nada. |
-| `RELOJ_TIENDA_ADELANTADO` | (1.1.0, viene del servidor) El paquete entró, pero la marca de vuelta completa no se registró porque **la hora de esta PC va adelantada** más de 10 minutos. | Corregir la fecha y hora de Windows de esta PC. |
+| `VUELTA_SIN_MARCA` | (1.1.0) La vuelta salió sin marca (dato raro, reactivado o costos rechazados): hoy sin total definitivo. | Revisar `EXISTENCIA_OMITIDA`; si no hay, nada. |
+| `BAJA_REACTIVADA art_id=…` | Parecía baja, pero SICAR lo tiene vigente (se reactivó a media lectura). Su existencia va en la siguiente corrida. | Nada. |
+| `RELOJ_TIENDA_ADELANTADO` | (1.1.0, del servidor) El paquete entró, pero sin la marca de vuelta: **la hora de esta PC va adelantada** +10 min. | Corregir la hora de Windows. |
 | `VUELTA_ANTERIOR_IGNORADA` | (1.1.0, viene del servidor) Llegó tarde la marca de una vuelta más vieja que la ya registrada. | Nada si es raro; si sale todos los días, revisar la hora de la PC. |
 | `AVISO_VIDA_RELOJ_ADELANTADO` | (CEDIS, viene del servidor) El aviso de vida no se registró por la hora adelantada de la PC. | Corregir la hora de Windows. |
 | `AVISO_INVENTARIO_DESCONOCIDO` / `AVISO_VIDA_DESCONOCIDO` | El servidor mandó un aviso que esta versión no conoce. | Avisar con la línea. |
 | `COSTOS_DEGRADADOS` | (1.1.0) El servidor rechazó los costos y ya no los anuncia (se regresó a una versión anterior): se reenvió el paquete sin costos. | Nada; avisar si sale seguido. |
-| `COSTOS_RECHAZADOS` | (1.1.0) El servidor rechazó los costos pero todavía los anuncia (por ejemplo, a mitad de una publicación). Se reenvió el paquete sin costos y la corrida siguió sin costos: ventas, cortes, traspasos y compras salen normal. La siguiente corrida vuelve a intentar con costos. | Si sale más de una hora seguida, avisar con la línea: los costos de esa tienda no están llegando. |
+| `COSTOS_RECHAZADOS` | (1.1.0) El servidor rechazó los costos y aún los anuncia. Lo demás de la corrida salió sin costos, normal. | Si dura más de una hora, avisar. |
 | `CLIENTE_OMITIDO cli_id=… codigo=…` | Igual, con un cliente (por ejemplo, un nombre de más de 250 letras). | Revisar ese cliente en SICAR. |
 | `FALLO ...` | Algo que no es un dato raro (configuración, MySQL, servidor). La corrida termina sin avanzar. | Avisar con la línea completa. |
 | `FALLO MYSQL_ACCESO_DENEGADO` / `MYSQL_NO_DISPONIBLE` | Contraseña de MySQL o MySQL apagado. | Revisar `config.json` y que SICAR esté abierto. |
