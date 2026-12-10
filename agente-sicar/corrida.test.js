@@ -429,6 +429,8 @@ function conExistencias(p, filas) {
     leidos.push(cursor);
     return filas.filter(x => BigInt(x.art_id) > BigInt(cursor)).slice(0, Math.min(limite, 500));
   };
+  // Recomprobación de bajas por id: las vigentes de ese momento.
+  p.fuente.existenciasIds = async ids => filas.filter(x => ids.includes(String(x.art_id)));
   return leidos;
 }
 const existencia = (n, valor = '3.0000') => ({ art_id: String(n), existencia: valor });
@@ -2488,4 +2490,44 @@ test('rechazo persistente de costos con capacidad anunciada: ventas, cortes y co
   const secuencias = aceptados.map(l => BigInt(l.sequence));
   assert.ok(secuencias.every((s, i) => i === 0 || s === secuencias[i - 1] + 1n), secuencias.join(','));
   assert.ok(p.mensajes.includes('COSTOS_RECHAZADOS'));
+});
+
+// ---- Revisión 2026-12-10, hallazgo MEDIO: artículo reactivado durante el barrido ----
+test('baja falsa: un articulo que se reactiva cuando el cursor ya lo paso no se manda como baja ni hay marcador', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-14',
+    existencias: { 1: '3.0000', 2: '3.0000' } });
+  p.deps.reloj = DE_DIA;
+  servidorNuevo(p);
+  const filas = [conCosto(2)];
+  conCostos(p, filas);
+  const leer = p.fuente.existencias;
+  const ids = [];
+  p.fuente.existencias = async (cursor, limite, extra) => {
+    const r = await leer(cursor, limite, extra);
+    if (cursor === '0') filas.unshift(conCosto(1));
+    return r;
+  };
+  const recomprobar = p.fuente.existenciasIds;
+  p.fuente.existenciasIds = async lista => { ids.push(...lista); return recomprobar(lista); };
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  assert.deepEqual(ids, ['1']);
+  const mandadasAhora = mandadas(p).flat();
+  assert.equal(mandadasAhora.some(e => e.art_id === '1' && e.existencia === null), false, 'no hay baja falsa');
+  assert.ok(lotesExistencias(p).every(l => !l.inventario_agente?.recorrido_completo), 'sin marcador esta vuelta');
+  assert.ok(p.mensajes.includes('BAJA_REACTIVADA'));
+  const estado = await cargar(p.archivo);
+  assert.equal(estado.existencias[1], '?', 'se reenvia en la siguiente corrida');
+  p.lotes.length = 0;
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  assert.deepEqual(mandadas(p).flat().map(e => [e.art_id, e.existencia]), [['1', '3.0000']]);
+});
+test('baja verdadera: la recomprobacion la confirma y la vuelta lleva marcador', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-14',
+    existencias: { 1: '3.0000', 2: '3.0000' } });
+  p.deps.reloj = DE_DIA;
+  servidorNuevo(p);
+  conCostos(p, [conCosto(2)]);
+  await ejecutar(p.archivo, { existencias: true }, p.deps);
+  assert.deepEqual(mandadas(p).flat().map(e => [e.art_id, e.existencia]), [['2', '3.0000'], ['1', null]]);
+  assert.equal(lotesExistencias(p).at(-1).inventario_agente.recorrido_completo.articulos, 1);
 });

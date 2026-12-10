@@ -438,7 +438,8 @@ En CORPUNISOUND → CRM → SICAR se ven los envíos recibidos.
 | `COSTOS_SIN_COLUMNAS` | (1.1.0) A este SICAR le falta una columna de costo. Las piezas se mandan; el costo, no. | Correr `--verificar-costos` y avisar. |
 | `COSTO_INVALIDO art_id=…` / `IMPUESTOS_INVALIDOS art_id=…` | (1.1.0) Un costo o un impuesto raro en ese artículo. La existencia sí se mandó. | Revisar el costo de ese artículo en SICAR. |
 | `VUELTA_COMPLETA_MANDADA` | (1.1.0) Se mandó la vuelta diaria completa con su marca. | Nada. |
-| `VUELTA_SIN_MARCA` | (1.1.0) La vuelta diaria se mandó, pero algún artículo se saltó por un dato raro: hoy la tienda no tendrá total definitivo. | Revisar los `EXISTENCIA_OMITIDA` del registro en SICAR. |
+| `VUELTA_SIN_MARCA` | (1.1.0) La vuelta diaria se mandó, pero algún artículo se saltó por un dato raro o se reactivó a media lectura: hoy la tienda no tendrá total definitivo. | Revisar los `EXISTENCIA_OMITIDA` del registro en SICAR. Si solo hubo `BAJA_REACTIVADA`, nada: mañana se corrige sola. |
+| `BAJA_REACTIVADA art_id=…` | Un artículo parecía dado de baja, pero al volver a preguntarle a SICAR estaba vigente (se reactivó mientras el agente leía). No se mandó la baja; se manda su existencia en la siguiente corrida. | Nada. |
 | `RELOJ_TIENDA_ADELANTADO` | (1.1.0, viene del servidor) El paquete entró, pero la marca de vuelta completa no se registró porque **la hora de esta PC va adelantada** más de 10 minutos. | Corregir la fecha y hora de Windows de esta PC. |
 | `VUELTA_ANTERIOR_IGNORADA` | (1.1.0, viene del servidor) Llegó tarde la marca de una vuelta más vieja que la ya registrada. | Nada si es raro; si sale todos los días, revisar la hora de la PC. |
 | `AVISO_VIDA_RELOJ_ADELANTADO` | (CEDIS, viene del servidor) El aviso de vida no se registró por la hora adelantada de la PC. | Corregir la hora de Windows. |

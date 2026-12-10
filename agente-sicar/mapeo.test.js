@@ -765,3 +765,33 @@ test('diagnosticoCostos: metadatos y a lo mas 20 articulos, sin historial ni ven
   assert.deepEqual(pobre.impuestos.faltantes, ['impuesto.tras']);
   assert.ok(pobre.muestra.every(f => !Object.hasOwn(f, 'precioCompra') && f.impuestos === null));
 });
+
+// ---- Revisión 2026-12-10: recomprobación de bajas por id, solo lectura, paginada y con LIMIT ----
+test('existenciasIds: vuelve a leer por id solo las vigentes, en paginas con LIMIT y consulta que pasa la guardia', async () => {
+  const filas = Array.from({ length: 700 }, (_, i) => ({ art_id: String(i + 1), existencia: '1.0000' }));
+  const consultas = [];
+  const leer = async (sql, parametros) => {
+    validarSQL(sql);
+    consultas.push({ sql, parametros });
+    if (sql.includes('INFORMATION_SCHEMA.COLUMNS')) {
+      return Object.entries({ ...columnas, articulo: 'art_id clave existencia status servicio' }).flatMap(([TABLE_NAME, campos]) =>
+        campos.split(' ').map(COLUMN_NAME => ({ TABLE_NAME, COLUMN_NAME })));
+    }
+    if (sql.startsWith('SHOW INDEX')) return [{ Key_name: 'PRIMARY', Seq_in_index: 1, Column_name: 'linea_id' }];
+    if (sql.includes('a.`art_id` IN (')) {
+      const ids = parametros.slice(0, -1);
+      return filas.filter(f => ids.includes(f.art_id) && Number(f.art_id) % 2 === 0).slice(0, parametros.at(-1));
+    }
+    return [];
+  };
+  const fuente = crearFuente({ pagina: fn => fn(leer), tamano: 100 }, {});
+  await fuente.validar();
+  const pedidos = filas.map(f => f.art_id);
+  const vigentes = await fuente.existenciasIds(pedidos);
+  assert.equal(vigentes.length, 350);
+  const hechas = consultas.filter(q => q.sql.includes('a.`art_id` IN ('));
+  assert.equal(hechas.length, 2, 'paginas de 500');
+  assert.ok(hechas.every(q => /a\.`status` = 1 AND a\.`servicio` = 0 ORDER BY a\.`art_id` LIMIT \?$/.test(q.sql)), hechas[0].sql);
+  assert.deepEqual(hechas.map(q => q.parametros.length - 1), [500, 200]);
+  assert.deepEqual(await fuente.existenciasIds([]), []);
+});

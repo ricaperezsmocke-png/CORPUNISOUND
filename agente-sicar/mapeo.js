@@ -210,6 +210,20 @@ function crearFuente(lector, config = {}) {
       if (!costos || !costosListos()) return lector.pagina(leer => leer(LEER_EXISTENCIAS, [cursor, paginaExistencias(limite)]));
       return lector.pagina(async leer => conImpuestos(leer, await leer(LEER_EXISTENCIAS_COSTO, [cursor, paginaExistencias(limite)])));
     },
+    // Recomprobación de bajas (revisión 2026-12-10): de estos art_id, cuáles siguen vigentes AHORA. Solo lectura, en páginas
+    // de 500 con LIMIT. Un artículo reactivado mientras el cursor ya había pasado su número no debe mandarse como baja.
+    async existenciasIds(ids) {
+      comprobar();
+      if (existenciasFaltantes.length) throw new Error('EXISTENCIAS_NO_DISPONIBLES');
+      const vigentes = [];
+      for (let i = 0; i < ids.length; i += 500) {
+        const parte = ids.slice(i, i + 500);
+        vigentes.push(...await lector.pagina(leer => leer('SELECT a.`art_id`, a.`existencia` FROM `articulo` a '
+          + `WHERE a.\`art_id\` IN (${huecos(parte)}) AND a.\`status\` = 1 AND a.\`servicio\` = 0 ORDER BY a.\`art_id\` LIMIT ?`,
+        [...parte, parte.length])));
+      }
+      return vigentes;
+    },
     // --verificar-costos: qué columnas hay y una muestra de a lo más 20 artículos (con existencia, si se puede filtrar).
     // Solo lectura de catálogo: no toca ventas, historial ni compras, y no avanza ningún estado.
     async diagnosticoCostos(limite) {

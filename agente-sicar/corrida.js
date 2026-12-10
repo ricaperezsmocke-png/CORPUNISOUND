@@ -480,8 +480,17 @@ async function ejecutar(archivo, config, deps) {
         .map(([art_id, x]) => ({ art_id, existencia: x.existencia, ...(costos ? { costo: x.costo } : {}) }));
       // Una omitida (dato que no se sabe leer) no se borra: el servidor conserva lo último confirmado y, si no se vuelve a
       // confirmar, la pantalla la muestra en gris tras 36 h.
-      const bajas = Object.keys(confirmadas).filter(art_id => !actuales.has(art_id) && !omitidas.has(art_id))
+      const candidatas = Object.keys(confirmadas).filter(art_id => !actuales.has(art_id) && !omitidas.has(art_id))
         .sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : 1));
+      // Revisión 2026-12-10: antes de mandar una baja se vuelve a preguntar a SICAR por su número. Si se reactivó mientras
+      // el cursor ya había pasado, no es baja: no se manda, queda '?' para reenviarse en la siguiente corrida y esta vuelta
+      // no lleva marcador (su conteo quedaría corto).
+      const reactivadas = new Set();
+      if (candidatas.length && typeof fuente.existenciasIds === 'function') {
+        for (const fila of await fuente.existenciasIds(candidatas)) reactivadas.add(id(fila.art_id));
+      }
+      for (const art_id of reactivadas) avisarUnaVez('BAJA_REACTIVADA', art_id, { art_id });
+      const bajas = candidatas.filter(art_id => !reactivadas.has(art_id));
       items.push(...bajas.map(art_id => ({ art_id, existencia: null })));
       if (!items.length && !completa) {
         // Sin cambios: con aviso de vida se manda un lote que solo dice «comparé todo a esta hora».
@@ -489,12 +498,14 @@ async function ejecutar(archivo, config, deps) {
       }
       // Marcador de vuelta completa (revisión 2026-12-09): solo si se mandan TODAS las vigentes en esta vuelta, sin
       // omitidas. articulos = existencias no nulas mandadas en ella (ceros y negativas incluidas), cada una una vez.
-      const marcar = costos && completa && !omitidas.size;
-      if (costos && completa && omitidas.size) avisarUnaVez('VUELTA_SIN_MARCA');
+      const marcar = costos && completa && !omitidas.size && !reactivadas.size;
+      if (costos && completa && (omitidas.size || reactivadas.size)) avisarUnaVez('VUELTA_SIN_MARCA');
       const recorrido = marcar ? { iniciado_en: iniciadoEn, articulos: actuales.size } : null;
       // Un tramo = un lote: transmitir() aplica sus cambios solo cuando el servidor confirma el último grupo de la llamada,
       // así el mapa local nunca guarda algo que el servidor no recibió.
       let mapa = { ...confirmadas }, firmas = { ...huellas };
+      // La reactivada se marca '?' (nunca coincide con un valor real): la siguiente corrida la manda con su valor.
+      for (const art_id of reactivadas) mapa[art_id] = '?';
       for (let i = 0; i < items.length || (i === 0 && completa); i += EXISTENCIAS_POR_LOTE) {
         const tramo = items.slice(i, i + EXISTENCIAS_POR_LOTE);
         mapa = { ...mapa };
