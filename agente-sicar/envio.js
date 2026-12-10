@@ -119,18 +119,16 @@ async function enviarPendiente(archivo, estado, config, deps = {}) {
       const lote = JSON.parse(estado.pendiente.bytes);
       if (enriquecido(lote) && soloExistencias(lote)) {
         const capacidad = await consultarCapacidades(archivo, estado, config, deps);
-        if (capacidad === false) {
-          // Una sola bajada: el lote legado ya no trae nada de 1.1.0, así que no puede volver a entrar aquí.
-          estado.pendiente = bajarALegado(estado.pendiente);
-          if (deps.negociacion) deps.negociacion.costos = false;
-          await guardar(archivo, estado);
-          log('COSTOS_DEGRADADOS');
-          continue;
-        }
-        // Ambiguo (el servidor sigue anunciando la capacidad, o no se pudo preguntar): por ejemplo, un despliegue a medias.
-        // Se conservan los bytes y se reintenta en la siguiente corrida; no se detiene el agente por esto.
-        log('COSTOS_RECHAZADOS');
-        return false;
+        // Confirmado (ya no anuncia la capacidad) o ambiguo (la sigue anunciando o no se pudo preguntar; por ejemplo, un
+        // despliegue a medias): en los dos casos se baja ESTE lote a formato 1.0.0, con batch_id nuevo y la misma secuencia,
+        // sin marcar huellas de costo, y los costos se apagan por el resto de la corrida. Así cortes, traspasos y compras
+        // siguen; la siguiente corrida vuelve a negociar y reenvía los costos. Una sola bajada: el lote legado ya no trae
+        // nada de 1.1.0, así que no puede volver a entrar aquí (sin bucle).
+        estado.pendiente = bajarALegado(estado.pendiente);
+        if (deps.negociacion) deps.negociacion.costos = false;
+        await guardar(archivo, estado);
+        log(capacidad === false ? 'COSTOS_DEGRADADOS' : 'COSTOS_RECHAZADOS');
+        continue;
       }
     }
     estado.detenido = [400, 401, 409, 413, 422].includes(res.status) ? `HTTP_${res.status}` : 'HTTP_INESPERADO';

@@ -2439,3 +2439,53 @@ test('costos: logs sin importes', async t => {
   assert.ok(lineas.includes('COSTO_INVALIDO art_id=1 codigo=COSTO_INVALIDO'), JSON.stringify(lineas));
   assert.ok(lineas.every(x => !x.includes('777') && !x.includes('110.000')));
 });
+
+// ---- Revisión 2026-12-10, hallazgo ALTO: un rechazo ambiguo de costos no debe bloquear cortes, traspasos ni compras ----
+test('rechazo persistente de costos con capacidad anunciada: ventas, cortes y compras llegan en cada corrida, sin duplicar', async t => {
+  const p = await preparar(t, { ...inicial(), fase: 'incremental', existencias_dia: '2026-10-15', compras_semana: '2026-10-15' });
+  p.deps.reloj = DE_DIA;
+  const ventas = [], cortes = [], compras = [], cajeros = [];
+  p.fuente.tope = async () => String(ventas.length ? ventas.at(-1).ven_id : 0);
+  p.fuente.ventas = async (cursor, tope) => {
+    const filas = ventas.filter(x => BigInt(x.ven_id) > BigInt(cursor) && BigInt(x.ven_id) <= BigInt(tope));
+    return { filas, clientes: [c], detalles: filas.map(x => ({ ...d, ven_id: x.ven_id })) };
+  };
+  conCortes(p, { cortes, cajeros });
+  conCompras(p, compras);
+  const filas = [conCosto(1)];
+  conCostos(p, filas);
+  const aceptados = [];
+  const fetch = p.deps.fetch;
+  let gets = 0;
+  p.deps.fetch = async (url, o) => {
+    if (o.method === 'GET') { gets++; return { status: 200, json: async () => ({ capacidades: ['inventario_costos_v1'] }) }; }
+    const lote = JSON.parse(o.body);
+    if (lote.inventario_agente !== undefined || (lote.existencias || []).some(e => e.costo)) {
+      return { status: 400, json: async () => ({ codigo: 'PROPIEDAD_NO_DECLARADA' }) };
+    }
+    aceptados.push(lote);
+    return fetch(url, o);
+  };
+  for (let corrida = 1; corrida <= 3; corrida++) {
+    ventas.push({ ...v, ven_id: String(100 + corrida), status: 1 });
+    cortes.push(corteDe(corrida));
+    cajeros.push(cerroDe(corrida));
+    compras.push(compraSicar(1410 + corrida));
+    filas[0] = conCosto(1, `${corrida}.0000`);
+    const antes = gets;
+    await ejecutar(p.archivo, { existencias: true, cortes: true, compras: true }, p.deps);
+    assert.equal(gets - antes, 2, 'una negociacion y una confirmacion del rechazo; sin bucle');
+    const estado = await cargar(p.archivo);
+    assert.equal(estado.detenido, null);
+    assert.equal(estado.pendiente, null, `corrida ${corrida}`);
+    assert.deepEqual(estado.existencias_costos, {}, 'costos sin confirmar: se reintentan en la siguiente corrida');
+    assert.equal(estado.existencias[1], `${corrida}.0000`);
+  }
+  const ids = campo => aceptados.flatMap(l => (l[campo] ?? []).map(x => x.ven_id ?? x.cor_id ?? x.com_id));
+  assert.deepEqual(ids('ventas'), ['101', '102', '103']);
+  assert.deepEqual(ids('cortes'), ['1', '2', '3']);
+  assert.deepEqual(ids('compras'), ['1411', '1412', '1413']);
+  const secuencias = aceptados.map(l => BigInt(l.sequence));
+  assert.ok(secuencias.every((s, i) => i === 0 || s === secuencias[i - 1] + 1n), secuencias.join(','));
+  assert.ok(p.mensajes.includes('COSTOS_RECHAZADOS'));
+});

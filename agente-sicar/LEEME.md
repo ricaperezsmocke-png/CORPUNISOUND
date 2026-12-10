@@ -228,8 +228,9 @@ estado y tipo de factor). **El agente no calcula el IVA ni elige el costo**: eso
   en el registro; la existencia sí se manda. Unos impuestos raros quedan como «no legibles» (`IMPUESTOS_INVALIDOS`).
 - **Servidor revertido:** si el servidor rechaza los costos (400 `PROPIEDAD_NO_DECLARADA`) y una nueva consulta confirma
   que ya no los anuncia, el agente reenvía ese mismo paquete sin costos (`COSTOS_DEGRADADOS`), sin perder piezas ni
-  saltarse números. Si el servidor todavía los anuncia, no se detiene: guarda el paquete y lo reintenta en la
-  siguiente corrida (`COSTOS_RECHAZADOS`).
+  saltarse números. Si el servidor todavía los anuncia (por ejemplo, a mitad de una publicación), hace
+  lo mismo y queda `COSTOS_RECHAZADOS`. En los dos casos el resto de esa corrida va sin costos (cortes, traspasos y
+  compras salen normal) y la siguiente corrida vuelve a preguntar y reenvía los costos que no se confirmaron.
 - El registro nunca trae importes, solo números de artículo y códigos.
 
 ### Cortes de caja
@@ -443,7 +444,7 @@ En CORPUNISOUND → CRM → SICAR se ven los envíos recibidos.
 | `AVISO_VIDA_RELOJ_ADELANTADO` | (CEDIS, viene del servidor) El aviso de vida no se registró por la hora adelantada de la PC. | Corregir la hora de Windows. |
 | `AVISO_INVENTARIO_DESCONOCIDO` / `AVISO_VIDA_DESCONOCIDO` | El servidor mandó un aviso que esta versión no conoce. | Avisar con la línea. |
 | `COSTOS_DEGRADADOS` | (1.1.0) El servidor rechazó los costos y ya no los anuncia (se regresó a una versión anterior): se reenvió el paquete sin costos. | Nada; avisar si sale seguido. |
-| `COSTOS_RECHAZADOS` | (1.1.0) El servidor rechazó los costos pero todavía los anuncia (por ejemplo, a mitad de una publicación). Se reintenta en la siguiente corrida; mientras tanto no salen ventas nuevas. | Si sale más de una hora seguida, avisar con la línea. |
+| `COSTOS_RECHAZADOS` | (1.1.0) El servidor rechazó los costos pero todavía los anuncia (por ejemplo, a mitad de una publicación). Se reenvió el paquete sin costos y la corrida siguió sin costos: ventas, cortes, traspasos y compras salen normal. La siguiente corrida vuelve a intentar con costos. | Si sale más de una hora seguida, avisar con la línea: los costos de esa tienda no están llegando. |
 | `CLIENTE_OMITIDO cli_id=… codigo=…` | Igual, con un cliente (por ejemplo, un nombre de más de 250 letras). | Revisar ese cliente en SICAR. |
 | `FALLO ...` | Algo que no es un dato raro (configuración, MySQL, servidor). La corrida termina sin avanzar. | Avisar con la línea completa. |
 | `FALLO MYSQL_ACCESO_DENEGADO` / `MYSQL_NO_DISPONIBLE` | Contraseña de MySQL o MySQL apagado. | Revisar `config.json` y que SICAR esté abierto. |

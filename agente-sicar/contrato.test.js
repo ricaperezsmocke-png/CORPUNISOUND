@@ -583,7 +583,7 @@ test('servidor revertido con ACK perdido: el lote ya aceptado se resuelve con 40
   assert.equal(lotes.at(-1).sequence, String(BigInt(pendiente.sequence) + 1n));
   assert.equal(Object.hasOwn(lotes.at(-1), 'inventario_agente'), false);
 });
-test('400 PROPIEDAD_NO_DECLARADA con la capacidad aun anunciada no baja ni detiene; 422 y lote mixto se detienen como siempre', async t => {
+test('400 PROPIEDAD_NO_DECLARADA con la capacidad aun anunciada baja a legado sin detener; 422 y lote mixto se detienen', async t => {
   const { enviarPendiente } = require('./envio');
   const archivo = await estadoTemporal(t);
   const lote = { ...require('./formato').sobre('3', 'incremental', new Date('2026-12-09T15:00:00Z')),
@@ -600,12 +600,27 @@ test('400 PROPIEDAD_NO_DECLARADA con la capacidad aun anunciada no baja ni detie
   const rechazo = { status: 400, json: async () => ({ codigo: 'PROPIEDAD_NO_DECLARADA' }) };
   const mensajes = [];
   let estado = await preparar({});
-  const bytes = estado.pendiente.bytes;
-  assert.equal(await enviarPendiente(archivo, estado, { llave: 'k' }, { fetch: responder(rechazo, anunciada), esperar: async () => {},
-    reloj: () => 1, log: m => mensajes.push(m) }), false);
-  assert.equal(estado.pendiente.bytes, bytes, 'conserva los bytes');
+  const negociacion = { costos: true };
+  const posts = [];
+  const legado = async (url, o) => {
+    if (o.method === 'GET') return anunciada;
+    const l = JSON.parse(o.body);
+    posts.push(l);
+    return l.inventario_agente ? rechazo : { status: 200, json: async () => ({ next_sequence: '4' }) };
+  };
+  assert.equal(await enviarPendiente(archivo, estado, { llave: 'k' }, { fetch: legado, esperar: async () => {},
+    reloj: () => 1, log: m => mensajes.push(m), negociacion }), true);
+  assert.equal(posts.length, 2, 'una bajada, sin bucle');
+  assert.equal(posts[1].sequence, '3');
+  assert.notEqual(posts[1].batch_id, posts[0].batch_id);
+  assert.ok(posts[1].existencias.every(e => !Object.hasOwn(e, 'costo')) && !Object.hasOwn(posts[1], 'inventario_agente'));
+  assert.equal(negociacion.costos, false, 'sin costos el resto de la corrida');
   assert.equal(estado.detenido, null);
   assert.ok(mensajes.includes('COSTOS_RECHAZADOS'));
+  // Un lote legado que aun asi recibe 400 ya no entra a la bajada: se detiene como siempre (sin bucle).
+  estado = await preparar({});
+  await assert.rejects(enviarPendiente(archivo, estado, { llave: 'k' }, { fetch: responder(rechazo, anunciada), esperar: async () => {},
+    reloj: () => 1 }), /HTTP_400/);
   estado = await preparar({});
   await assert.rejects(enviarPendiente(archivo, estado, { llave: 'k' }, { fetch: responder({ status: 422, json: async () => ({}) },
     anunciada), esperar: async () => {}, reloj: () => 1 }), /HTTP_422/);
