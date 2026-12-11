@@ -104,4 +104,61 @@ function migrarCostosVentas(sqlite) {
   `);
 }
 
-module.exports = { migrarCostosVentas, TABLAS_COSTOS_VENTAS, evaluarCostoVenta };
+// Participa de la transacción del lote; nunca elimina ni reemplaza un costo congelado.
+function crearRepositorioCostosVentas(sqlite) {
+  const articulosVenta = sqlite.prepare(`
+    SELECT DISTINCT d.art_id, v.fecha_local FROM sicar_detalles d
+    JOIN sicar_ventas v ON v.sucursal_id=d.sucursal_id AND v.ven_id=d.ven_id
+    WHERE d.sucursal_id=@sucursalId AND d.ven_id=@venId
+      AND (@artId IS NULL OR d.art_id=@artId)
+    UNION
+    SELECT DISTINCT d.art_id, v.fecha_local FROM sicar_detalles_mostrador d
+    JOIN sicar_ventas_mostrador v ON v.sucursal_id=d.sucursal_id AND v.ven_id=d.ven_id
+    WHERE d.sucursal_id=@sucursalId AND d.ven_id=@venId
+      AND (@artId IS NULL OR d.art_id=@artId)`);
+  const existente = sqlite.prepare(`SELECT motivo FROM sicar_ventas_costos
+    WHERE sucursal_id=? AND ven_id=? AND art_id=?`);
+  const costoActual = sqlite.prepare('SELECT * FROM sicar_inventario_costos WHERE sucursal_id=? AND art_id=?');
+  const agente = sqlite.prepare('SELECT costos_recibidos_en FROM sicar_inventario_agentes WHERE sucursal_id=?');
+  const pendientes = sqlite.prepare(`SELECT ven_id FROM sicar_ventas_costos
+    WHERE sucursal_id=? AND art_id=? AND motivo IS NOT NULL`);
+  const guardar = sqlite.prepare(`INSERT INTO sicar_ventas_costos
+    (sucursal_id, ven_id, art_id, costo_unitario_centavos, fuente, criterio, costo_capturado_en, congelado_en, motivo)
+    VALUES (@sucursalId, @venId, @art_id, @costo_unitario_centavos, @fuente, @criterio, @costo_capturado_en, @congelado_en, @motivo)
+    ON CONFLICT(sucursal_id, ven_id, art_id) DO UPDATE SET
+      costo_unitario_centavos=excluded.costo_unitario_centavos, fuente=excluded.fuente, criterio=excluded.criterio,
+      costo_capturado_en=excluded.costo_capturado_en, congelado_en=excluded.congelado_en, motivo=excluded.motivo
+    WHERE sicar_ventas_costos.motivo IS NOT NULL`);
+
+  function evaluarArticulos({ sucursalId, venId, ahora, artId = null }) {
+    for (const articulo of articulosVenta.all({ sucursalId, venId, artId })) {
+      const previo = existente.get(sucursalId, venId, articulo.art_id);
+      if (previo && previo.motivo === null) continue;
+      const costo = costoActual.get(sucursalId, articulo.art_id);
+      if (costo) {
+        // El inventario persiste TEXT JSON. Evidencia fiscal ilegible equivale a IVA pendiente.
+        try { costo.impuestos = JSON.parse(costo.impuestos); }
+        catch { costo.impuestos = null; }
+      }
+      const evaluacion = evaluarCostoVenta({ fechaLocalVenta: articulo.fecha_local, costo,
+        agenteConCostos: !!agente.get(sucursalId)?.costos_recibidos_en, recibidoEn: costo?.recibido_en, ahora });
+      guardar.run({ sucursalId, venId, art_id: articulo.art_id, ...evaluacion });
+    }
+  }
+
+  function evaluarVenta({ sucursalId, venId, ahora }) {
+    evaluarArticulos({ sucursalId, venId, ahora });
+  }
+
+  function reintentarArticulos({ sucursalId, artIds, ahora }) {
+    for (const artId of new Set(artIds)) {
+      // Usa el índice parcial de pendientes; un artículo ausente del detalle queda intacto.
+      for (const { ven_id: venId } of pendientes.all(sucursalId, artId)) {
+        evaluarArticulos({ sucursalId, venId, ahora, artId });
+      }
+    }
+  }
+  return { evaluarVenta, reintentarArticulos };
+}
+
+module.exports = { migrarCostosVentas, TABLAS_COSTOS_VENTAS, evaluarCostoVenta, crearRepositorioCostosVentas };
