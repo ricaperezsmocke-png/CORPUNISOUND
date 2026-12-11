@@ -74,6 +74,11 @@ Lo ven solo Victor y el contador (permiso `ver_tablero_negocio`, ya existente).
 4. La regla de negocio del descuento por pago en efectivo es **4%** (Victor había dicho 6% por error;
    SICAR de Palenque confirma 4%). Tarjeta y crédito sin descuento. En esta entrega solo es información: no se
    valida nada contra ella (eso es el nivel 2, §8).
+5. **Devoluciones: igual que Objetivos.** Ventas y utilidad **sin restar devoluciones** (notas de crédito de
+   SICAR, que el agente no manda), con la nota "sin restar devoluciones" en pantalla. Restarlas va con el
+   agente 1.2 (§8).
+6. Victor aprobó las llamadas de Claude tras la revisión del constructor (llave por artículo y venta, reintento
+   de filas sin costo, diciembre 2026 incompleto sin relleno).
 
 ## 6. Diseño
 
