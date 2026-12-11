@@ -1,0 +1,192 @@
+/**
+ * Tablero del Negocio — ventas, crecimiento y utilidad por tienda (plan 2026-12-10, tareas 5 a 7).
+ *
+ * Todo se calcula al consultar y no escribe nada. La cifra de ventas es la MISMA de Objetivos (ventaSicarTienda):
+ * cliente real + mostrador, vigentes, sin internas. Importes en centavos como texto; lo desconocido es null, nunca 0.
+ * Un periodo sin ninguna fila de venta (de ninguna clase) es "sin datos"; uno con solo canceladas es un cero observado.
+ */
+const { ventaSicarTienda, rangoDelMes } = require('./sicarVentaReal');
+const { fechaLocal } = require('./fechas');
+const { tipoDeTienda } = require('./tableroInventario');
+
+const LEYENDA = 'sin restar devoluciones';
+const USABLES = new Set(['comparable', 'referencia_cero']);
+
+// ── Fechas (texto local AAAA-MM-DD; límites [desde, hasta)) ────────────────────────────────────────────────────
+const diasDelMes = mes => new Date(Date.UTC(Number(mes.slice(0, 4)), Number(mes.slice(5, 7)), 0)).getUTCDate();
+function moverMes(mes, delta) {
+  const total = Number(mes.slice(0, 4)) * 12 + Number(mes.slice(5, 7)) - 1 + delta;
+  return `${String(Math.floor(total / 12)).padStart(4, '0')}-${String((total % 12) + 1).padStart(2, '0')}`;
+}
+// Del día 1 al día `dia` inclusive; un día que el mes no tiene se recorta a su último día.
+function hastaElDia(mes, dia) {
+  const ultimo = Math.min(dia, diasDelMes(mes));
+  if (ultimo === diasDelMes(mes)) return rangoDelMes(mes);
+  return { desde: `${mes}-01`, hasta: `${mes}-${String(ultimo + 1).padStart(2, '0')}` };
+}
+const mesDeHoy = ahora => fechaLocal(ahora).slice(0, 7);
+
+function periodosVentas(mes, ahora) {
+  const hoy = fechaLocal(ahora);
+  const parcial = mes === hoy.slice(0, 7);
+  const diaCorte = parcial ? Number(hoy.slice(8, 10)) : null;
+  const periodo = m => (parcial ? hastaElDia(m, diaCorte) : rangoDelMes(m));
+  return { mes, ...rangoDelMes(mes), parcial, dia_corte: diaCorte,
+    actual: periodo(mes), anterior: periodo(moverMes(mes, -1)), anual: periodo(moverMes(mes, -12)) };
+}
+
+// ── Aritmética exacta ────────────────────────────────────────────────────────────────────────────────────────
+// Porcentaje con dos decimales, medio hacia arriba (sobre el valor absoluto); null si la base no es positiva.
+function porcentajeTexto(numerador, denominador) {
+  if (denominador <= 0n) return null;
+  const negativo = numerador < 0n;
+  const absoluto = negativo ? -numerador : numerador;
+  const centesimas = (absoluto * 20000n / denominador + 1n) / 2n;
+  const texto = centesimas.toString().padStart(3, '0');
+  return `${negativo && centesimas > 0n ? '-' : ''}${texto.slice(0, -2)}.${texto.slice(-2)}`;
+}
+const divisionRedondeada = (a, b) => (2n * a + b) / (2n * b);
+const texto = v => (v === null ? null : v.toString());
+
+// ── Lectura por tienda ────────────────────────────────────────────────────────────────────────────────────────
+const SQL_OBSERVADO = `SELECT EXISTS (SELECT 1 FROM sicar_ventas WHERE sucursal_id=@suc AND fecha_local >= @desde AND fecha_local < @hasta)
+  OR EXISTS (SELECT 1 FROM sicar_ventas_mostrador WHERE sucursal_id=@suc AND fecha_local >= @desde AND fecha_local < @hasta) AS hay`;
+const SQL_PRIMERA = `SELECT MIN(f) AS primera FROM (SELECT MIN(fecha_local) AS f FROM sicar_ventas WHERE sucursal_id=@suc
+  UNION ALL SELECT MIN(fecha_local) FROM sicar_ventas_mostrador WHERE sucursal_id=@suc)`;
+
+// Venta oficial de un periodo; observado=false cuando no hay ni una fila de venta de ninguna clase.
+function ventaDelPeriodo(sqlite, sucursalId, { desde, hasta }) {
+  const observado = !!sqlite.prepare(SQL_OBSERVADO).get({ suc: sucursalId, desde, hasta }).hay;
+  if (!observado) return { observado, venta: null, numero: null, cliente: null, mostrador: null, motivo: null };
+  const v = ventaSicarTienda(sqlite, { sucursal_id: sucursalId, desde, hasta });
+  return { observado, venta: BigInt(v.venta_centavos), numero: BigInt(v.ventas), cliente: BigInt(v.cliente_centavos),
+    mostrador: BigInt(v.mostrador_centavos), motivo: v.motivo };
+}
+const ticketDe = p => (p.observado && p.numero > 0n ? divisionRedondeada(p.venta, p.numero) : null);
+
+// Estado de una comparación: sin datos del periodo actual, sin historia antes de la referencia, o cifra comparable.
+function estadoComparacion({ actualObservado, primeraFecha, referencia }) {
+  if (!actualObservado) return 'sin_datos';
+  if (primeraFecha === null || !(primeraFecha < referencia.desde)) return 'sin_historia';
+  return null;
+}
+
+// Mismas reglas para importe, número de ventas y ticket. `formato` convierte el BigInt a la salida de cada medida.
+function comparacion({ estado, periodo, actual, referencia, sufijo }) {
+  const campos = (ref, cambio, pct) => ({ [`referencia${sufijo}`]: ref, [`cambio${sufijo}`]: cambio, porcentaje: pct });
+  const base = { desde: periodo.desde, hasta: periodo.hasta };
+  if (estado) return { ...base, estado, ...campos(null, null, null) };
+  if (referencia === null || actual === null) return { ...base, estado: 'sin_referencia', ...campos(null, null, null) };
+  const cambio = actual - referencia;
+  return { ...base, estado: referencia > 0n ? 'comparable' : 'referencia_cero',
+    ...campos(referencia, cambio, porcentajeTexto(cambio, referencia)) };
+}
+const comoCentavos = c => ({ ...c, referencia_centavos: texto(c.referencia_centavos), cambio_centavos: texto(c.cambio_centavos) });
+const comoNumero = c => ({ ...c, referencia: c.referencia === null ? null : Number(c.referencia),
+  cambio: c.cambio === null ? null : Number(c.cambio) });
+
+function resumirTienda(sqlite, sucursal, periodos) {
+  const id = sucursal.sucursal_id;
+  const oficial = ventaDelPeriodo(sqlite, id, rangoDelMes(periodos.mes));
+  const primeraFecha = sqlite.prepare(SQL_PRIMERA).get({ suc: id }).primera ?? null;
+  const actual = periodos.parcial ? ventaDelPeriodo(sqlite, id, periodos.actual) : oficial;
+  const comparaciones = {}, numero = {}, ticket = {}, crudas = {};
+  for (const clave of ['anterior', 'anual']) {
+    const periodo = periodos[clave];
+    const estado = estadoComparacion({ actualObservado: actual.observado, primeraFecha, referencia: periodo });
+    const ref = estado ? null : ventaDelPeriodo(sqlite, id, periodo);
+    // Referencia vacía con historia previa: "antes $0".
+    const refVenta = ref ? (ref.venta ?? 0n) : null;
+    const refNumero = ref ? (ref.numero ?? 0n) : null;
+    crudas[clave] = { estado, periodo, actual, refVenta, refNumero };
+    comparaciones[clave] = comoCentavos(comparacion({ estado, periodo, actual: actual.venta, referencia: refVenta, sufijo: '_centavos' }));
+    numero[clave] = comoNumero(comparacion({ estado, periodo, actual: actual.numero, referencia: refNumero, sufijo: '' }));
+    ticket[clave] = comoCentavos(comparacion({ estado, periodo, actual: ticketDe(actual),
+      referencia: ref && refNumero > 0n ? divisionRedondeada(refVenta, refNumero) : null, sufijo: '_centavos' }));
+  }
+  const avisos = oficial.observado && oficial.motivo ? [oficial.motivo] : [];
+  return {
+    tienda: {
+      sucursal_id: id, nombre: sucursal.nombre, estado: oficial.observado ? 'con_datos' : 'sin_datos', avisos,
+      venta_centavos: texto(oficial.venta), cliente_centavos: texto(oficial.cliente), mostrador_centavos: texto(oficial.mostrador),
+      numero_ventas: oficial.numero === null ? null : Number(oficial.numero), ticket_promedio_centavos: texto(ticketDe(oficial)),
+      primera_fecha: primeraFecha, comparaciones, comparaciones_numero_ventas: numero, comparaciones_ticket: ticket,
+    },
+    oficial, crudas,
+  };
+}
+
+// Tiendas con agente SICAR (sicar_tiendas), sin MercadoLibre; el nombre sale del catálogo de sucursales.
+function tiendasSicar(sqlite, sucursales) {
+  const nombres = new Map((sucursales || []).map(s => [Number(s.id), s.nombre ?? null]));
+  return sqlite.prepare('SELECT sucursal_id FROM sicar_tiendas ORDER BY sucursal_id').all()
+    .map(r => Number(r.sucursal_id)).filter(id => tipoDeTienda(id) !== 'virtual')
+    .map(id => ({ sucursal_id: id, nombre: nombres.get(id) ?? null }));
+}
+
+const sumar = valores => valores.reduce((n, v) => n + v, 0n);
+
+// Comparación global: solo si TODAS las tiendas tienen referencia utilizable; se calcula sobre sumas, nunca promediando %.
+function compararTotal(resumenes, clave, medida) {
+  const crudas = resumenes.map(r => r.crudas[clave]);
+  const periodo = crudas[0].periodo;
+  const estados = crudas.map(c => c.estado);
+  const estado = estados.includes('sin_historia') ? 'sin_historia' : estados.includes('sin_datos') ? 'sin_datos' : null;
+  const actual = estado ? null : sumar(crudas.map(c => c.actual[medida]));
+  const referencia = estado ? null : sumar(crudas.map(c => (medida === 'venta' ? c.refVenta : c.refNumero)));
+  return { estado, periodo, actual, referencia };
+}
+
+function resumirTotal(resumenes) {
+  if (!resumenes.length) return null;
+  const conDatos = resumenes.filter(r => r.oficial.observado);
+  const sinDatos = resumenes.filter(r => !r.oficial.observado).map(r => r.tienda.sucursal_id);
+  const subtotal = conDatos.length ? sumar(conDatos.map(r => r.oficial.venta)) : null;
+  const subtotalNumero = conDatos.length ? sumar(conDatos.map(r => r.oficial.numero)) : null;
+  const completo = sinDatos.length === 0;
+  const venta = completo ? subtotal : null;
+  const numero = completo ? subtotalNumero : null;
+  const comparaciones = {}, numeroComp = {}, ticketComp = {};
+  for (const clave of ['anterior', 'anual']) {
+    const v = compararTotal(resumenes, clave, 'venta');
+    const n = compararTotal(resumenes, clave, 'numero');
+    comparaciones[clave] = comoCentavos(comparacion({ ...v, sufijo: '_centavos' }));
+    numeroComp[clave] = comoNumero(comparacion({ ...n, sufijo: '' }));
+    const ticketActual = v.actual !== null && n.actual > 0n ? divisionRedondeada(v.actual, n.actual) : null;
+    const ticketRef = v.referencia !== null && n.referencia > 0n ? divisionRedondeada(v.referencia, n.referencia) : null;
+    ticketComp[clave] = comoCentavos(comparacion({ estado: v.estado, periodo: v.periodo, actual: ticketActual, referencia: ticketRef,
+      sufijo: '_centavos' }));
+  }
+  return {
+    venta_centavos: texto(venta), subtotal_centavos: texto(subtotal), tiendas_sin_datos: sinDatos,
+    numero_ventas: numero === null ? null : Number(numero),
+    ticket_promedio_centavos: venta !== null && numero > 0n ? texto(divisionRedondeada(venta, numero)) : null,
+    comparaciones, comparaciones_numero_ventas: numeroComp, comparaciones_ticket: ticketComp,
+  };
+}
+
+function consultarVentasMes(sqlite, { mes, ahora, sucursales }) {
+  const periodos = periodosVentas(mes ?? mesDeHoy(ahora), ahora);
+  const resumenes = tiendasSicar(sqlite, sucursales).map(s => resumirTienda(sqlite, s, periodos));
+  return {
+    mes: periodos.mes, desde: periodos.desde, hasta: periodos.hasta, parcial: periodos.parcial, dia_corte: periodos.dia_corte,
+    periodos: { actual: periodos.actual, anterior: periodos.anterior, anual: periodos.anual },
+    consultado_en: ahora.toISOString(), leyenda: LEYENDA,
+    tiendas: resumenes.map(r => r.tienda), total: resumirTotal(resumenes),
+  };
+}
+
+// Serie mensual inclusiva [desde, hasta]: mes sin filas → null (hueco), cero observado → '0'.
+function consultarSerieVentas(sqlite, { desde, hasta, ahora, sucursales }) {
+  const meses = [];
+  for (let m = desde; m <= hasta; m = moverMes(m, 1)) meses.push(m);
+  const actual = mesDeHoy(ahora);
+  const tiendas = tiendasSicar(sqlite, sucursales);
+  const series = tiendas.map(t => ({ sucursal_id: t.sucursal_id, puntos: meses.map(mes => {
+    const p = ventaDelPeriodo(sqlite, t.sucursal_id, rangoDelMes(mes));
+    return { mes, venta_centavos: texto(p.venta), estado: p.observado ? 'con_datos' : 'sin_datos', parcial: mes === actual };
+  }) }));
+  return { meses, tiendas, series };
+}
+
+module.exports = { periodosVentas, consultarVentasMes, consultarSerieVentas, moverMes, porcentajeTexto, LEYENDA };
