@@ -2,6 +2,100 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const Database = require('better-sqlite3');
 const { crearRepositorioSicar } = require('./sicarRepositorio');
+const { evaluarCostoVenta } = require('./sicarVentasCostos');
+
+const costoActual = (cambios = {}) => ({
+  estado: 'disponible', pre_compra_prom: '100.000', precio_compra: '80.000',
+  impuestos: [{ tasa: '16', tras: 1, status: 1, tipo_factor: 'Tasa' }],
+  capturado_en: '2026-12-10T18:00:00Z', ...cambios,
+});
+const evaluar = (cambios = {}) => evaluarCostoVenta({
+  fechaLocalVenta: '2026-12-10T12:00:00', costo: costoActual(), agenteConCostos: true,
+  recibidoEn: '2026-12-12T18:00:00Z', ahora: new Date('2026-12-13T18:00:00Z'), ...cambios,
+});
+function esperarMotivo(resultado, motivo, captura = '2026-12-10T18:00:00Z') {
+  assert.deepEqual(resultado, {
+    costo_unitario_centavos: null, fuente: null, criterio: null,
+    costo_capturado_en: captura, congelado_en: null, motivo,
+  });
+}
+
+test('T2: normaliza con IVA y motivos', () => {
+  assert.deepEqual(evaluar(), {
+    costo_unitario_centavos: '11600', fuente: 'promedio', criterio: 'sicar4-sin-iva-v1',
+    costo_capturado_en: '2026-12-10T18:00:00Z', congelado_en: '2026-12-13T18:00:00.000Z', motivo: null,
+  });
+  const ultima = evaluar({ costo: costoActual({ pre_compra_prom: '0.000' }) });
+  assert.equal(ultima.costo_unitario_centavos, '9280');
+  assert.equal(ultima.fuente, 'ultima');
+  esperarMotivo(evaluar({ costo: costoActual({ pre_compra_prom: '0', precio_compra: '0' }) }), 'articulo_sin_costo');
+  esperarMotivo(evaluar({ costo: costoActual({ impuestos: null }) }), 'iva_pendiente');
+  esperarMotivo(evaluar({ costo: null, agenteConCostos: false }), 'sin_costo_agente', null);
+  esperarMotivo(evaluar({ costo: null }), 'articulo_sin_costo', null);
+  esperarMotivo(evaluar({ costo: costoActual({ estado: 'sin_costo', capturado_en: null }) }), 'articulo_sin_costo', null);
+});
+
+test('T2: ventana exacta inclusiva y venta vieja', () => {
+  for (const capturado_en of ['2026-12-09T06:00:00Z', '2026-12-11T18:00:00Z']) {
+    assert.equal(evaluar({ costo: costoActual({ capturado_en }) }).costo_unitario_centavos, '11600');
+  }
+  for (const capturado_en of ['2026-12-09T05:59:59.999Z', '2026-12-11T18:00:00.001Z']) {
+    esperarMotivo(evaluar({ costo: costoActual({ capturado_en }) }), 'costo_no_es_del_dia', capturado_en);
+  }
+  esperarMotivo(evaluar({ fechaLocalVenta: '2026-11-10T12:00:00' }), 'costo_no_es_del_dia');
+});
+
+test('T2: fechas no utilizables fallan cerrando sin recurrir a hoy', () => {
+  for (const capturado_en of [null, '', 'invalida', '2026-12-10T18:00:00', '2026-02-30T18:00:00Z']) {
+    esperarMotivo(evaluar({ costo: costoActual({ capturado_en }) }), 'costo_no_es_del_dia', capturado_en);
+  }
+  for (const fechaLocalVenta of [null, '', 'invalida', '2026-02-30T12:00:00', '2026-12-10T24:00:00']) {
+    esperarMotivo(evaluar({ fechaLocalVenta }), 'costo_no_es_del_dia');
+  }
+  for (const recibidoEn of [null, 'invalida', '2026-12-10T18:00:00']) {
+    esperarMotivo(evaluar({ recibidoEn }), 'costo_no_es_del_dia');
+  }
+});
+
+test('T2: reloj adelantado no congela aunque la consulta sea posterior', () => {
+  const recibidoEn = '2026-12-10T18:00:00Z';
+  assert.equal(evaluar({ recibidoEn, costo: costoActual({ capturado_en: '2026-12-10T18:10:00Z' }) }).motivo, null);
+  const capturado_en = '2026-12-10T18:10:00.001Z';
+  esperarMotivo(evaluar({ recibidoEn, costo: costoActual({ capturado_en }) }), 'costo_no_es_del_dia', capturado_en);
+});
+
+test('T2: Z y offset equivalentes; venta nocturna pertenece al dia local', () => {
+  for (const capturado_en of ['2026-12-11T05:30:00Z', '2026-12-10T23:30:00-06:00']) {
+    const resultado = evaluar({ fechaLocalVenta: '2026-12-10T23:30:00', costo: costoActual({ capturado_en }) });
+    assert.equal(resultado.costo_unitario_centavos, '11600');
+    assert.equal(resultado.costo_capturado_en, capturado_en);
+  }
+});
+
+test('T2: zona IANA respeta el horario historico y rechaza horas inexistentes', () => {
+  const datos = { fechaLocalVenta: '2021-07-10T12:00:00', recibidoEn: '2021-07-12T18:00:00Z' };
+  assert.equal(evaluar({ ...datos, costo: costoActual({ capturado_en: '2021-07-09T05:00:00Z' }) }).motivo, null);
+  const capturado_en = '2021-07-11T17:00:00.001Z';
+  esperarMotivo(evaluar({ ...datos, costo: costoActual({ capturado_en }) }), 'costo_no_es_del_dia', capturado_en);
+  esperarMotivo(evaluar({ fechaLocalVenta: '2021-04-04T02:30:00', recibidoEn: '2021-04-04T18:00:00Z',
+    costo: costoActual({ capturado_en: '2021-04-04T08:30:00Z' }) }), 'costo_no_es_del_dia', '2021-04-04T08:30:00Z');
+});
+
+test('T2: prioridad de ausencia, ventana y normalizacion fiscal', () => {
+  esperarMotivo(evaluar({ costo: null, agenteConCostos: false, fechaLocalVenta: null }), 'sin_costo_agente', null);
+  esperarMotivo(evaluar({ costo: costoActual({ estado: 'sin_costo', capturado_en: null }) }), 'articulo_sin_costo', null);
+  esperarMotivo(evaluar({ costo: costoActual({ impuestos: null, capturado_en: null }) }), 'costo_no_es_del_dia', null);
+});
+
+test('T2: no infiere IVA, conserva precision y nunca congela cero redondeado', () => {
+  const exento = [{ tras: 1, status: 1, tipo_factor: 'Exento' }];
+  const costo = costoActual({ pre_compra_prom: '9007199254740993.005', impuestos: exento });
+  const original = structuredClone(costo);
+  assert.equal(evaluar({ costo }).costo_unitario_centavos, '900719925474099301');
+  assert.deepEqual(costo, original);
+  esperarMotivo(evaluar({ costo: costoActual({ impuestos: [] }) }), 'iva_pendiente');
+  esperarMotivo(evaluar({ costo: costoActual({ pre_compra_prom: '0.001', impuestos: exento }) }), 'articulo_sin_costo');
+});
 
 function prepararDB(t) {
   const sqlite = new Database(':memory:');
