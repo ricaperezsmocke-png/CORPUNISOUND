@@ -752,6 +752,10 @@ if (repoSicar) {
   require("./tableroInventarioRutas").registrarRutasTableroInventario(app, { repo: () => repoSicar.inventario,
     obtenerSucursales: () => DB.pos.sucursales, requiereLogin,
     permiso: requierePermiso("ver_tablero_negocio", resolverPermisosDeRol), global: requiereAlcanceGlobal(resolverPermisosDeRol) });
+  // Ventas y utilidad (plan 2026-12-10): mismo permiso y alcance global; lee la conexión SICAR sin escribir. Ver tableroVentasRutas.js.
+  require("./tableroVentasRutas").registrarRutasTableroVentas(app, { obtenerSqlite: () => conexionSqlite,
+    obtenerSucursales: () => DB.pos.sucursales, requiereLogin,
+    permiso: requierePermiso("ver_tablero_negocio", resolverPermisosDeRol), global: requiereAlcanceGlobal(resolverPermisosDeRol) });
 } else app.use("/api/tablero-negocio", (req, res) => res.status(503).json({ codigo: "SIN_PERSISTENCIA" }));
 
 // Venta en línea (Entrega 1): catálogo autorizado y precio web. La cuenta de Victor se vincula UNA vez al arrancar,

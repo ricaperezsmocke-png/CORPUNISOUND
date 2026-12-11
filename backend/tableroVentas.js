@@ -10,7 +10,6 @@ const { fechaLocal } = require('./fechas');
 const { tipoDeTienda } = require('./tableroInventario');
 
 const LEYENDA = 'sin restar devoluciones';
-const USABLES = new Set(['comparable', 'referencia_cero']);
 
 // ── Fechas (texto local AAAA-MM-DD; límites [desde, hasta)) ────────────────────────────────────────────────────
 const diasDelMes = mes => new Date(Date.UTC(Number(mes.slice(0, 4)), Number(mes.slice(5, 7)), 0)).getUTCDate();
