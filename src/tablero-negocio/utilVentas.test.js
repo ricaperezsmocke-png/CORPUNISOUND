@@ -9,6 +9,26 @@ import {
 import { descargarCSV } from "../reportes/exportarCSV.js";
 import * as ventas from "./utilVentas.js";
 
+test('arreglo2: total avisa cuales tiendas carecen de mostrador en pantalla y CSV', () => {
+  const r = resumen({ tiendas: [tienda({ avisos: ['sin_mostrador'] }),
+    tienda({ sucursal_id: 2, nombre: 'Yajalón' }), tienda({ sucursal_id: 6, nombre: 'CEDIS', avisos: ['sin_mostrador'] })] });
+  const avisos = presentarTotalVentas(r).avisos.join(' ');
+  assert.match(avisos, /total puede quedar corto/i);
+  assert.match(avisos, /Ocosingo, CEDIS/);
+  assert.doesNotMatch(avisos, /Yajalón/);
+  const csv = filasCSVVentas(r);
+  assert.equal(csv.filas.at(-1)[csv.encabezados.indexOf('Avisos')], avisos);
+  assert.deepEqual(presentarTotalVentas(resumen({ tiendas: [tienda()] })).avisos, []);
+});
+
+test('arreglo2: serie sin mostrador es hueco con explicacion aun si conserva centavos', () => {
+  const r = prepararSerieVentas({ meses: ['2024-03'], tiendas: [{ sucursal_id: 1, nombre: 'Ocosingo' }],
+    series: [{ sucursal_id: 1, puntos: [{ mes: '2024-03', venta_centavos: '10000', estado: 'sin_mostrador', parcial: false }] }] });
+  assert.equal(r.datos[0].t1, null);
+  assert.equal(r.hayValores, false);
+  assert.equal(r.datos[0].info.t1.texto, 'Sin ventas de mostrador cargadas');
+});
+
 test('auditoria: mostrador ausente no es cero en pantalla ni CSV', () => {
   const t = tienda({ venta_centavos: '10000', cliente_centavos: '10000', mostrador_centavos: '0', avisos: ['sin_mostrador'] });
   assert.equal(presentarVenta(t).detalle.mostrador, 'Sin datos');

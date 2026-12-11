@@ -61,7 +61,7 @@ export default function SerieVentas({ serie }) {
       </div>
       {!datosSerie.hayValores && (
         <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded px-3 py-2">
-          Ningún mes de este rango tiene ventas cargadas.
+          Ningún mes de este rango tiene datos suficientes para graficar (ventas a cliente y mostrador).
         </p>
       )}
       <div className="h-64 w-full min-w-0">
@@ -79,7 +79,8 @@ export default function SerieVentas({ serie }) {
         </ResponsiveContainer>
       </div>
       <p className="text-[11px] text-slate-400">
-        Ventas de cada mes completo, sin restar devoluciones; el mes en curso va hasta hoy. Un hueco es un mes sin ventas cargadas.
+        Ventas de cada mes completo, sin restar devoluciones; el mes en curso va hasta hoy.
+        Un hueco es un mes sin datos o sin ventas de mostrador cargadas.
       </p>
     </div>
   );

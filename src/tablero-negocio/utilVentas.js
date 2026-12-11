@@ -253,6 +253,9 @@ export function presentarTotalVentas(resumen) {
   if (!total) return null;
   const nombres = new Map((resumen.tiendas || []).map((t) => [t.sucursal_id, t.nombre || `Tienda ${t.sucursal_id}`]));
   const faltan = (total.tiendas_sin_datos || []).map((id) => nombres.get(id) || `Tienda ${id}`);
+  const sinMostrador = (resumen.tiendas || []).filter(t => t.avisos?.includes('sin_mostrador')).map(t => nombres.get(t.sucursal_id));
+  const avisos = sinMostrador.length
+    ? [`El total puede quedar corto: sin ventas de mostrador cargadas en ${sinMostrador.join(', ')}.`] : [];
   const definitivo = pesosDeCentavos(total.venta_centavos);
   const venta = definitivo
     ? { texto: definitivo, titulo: null, detalle: null }
@@ -265,7 +268,7 @@ export function presentarTotalVentas(resumen) {
     id: "total", nombre: "Total del negocio", sinDatos: false, venta, numero: { texto: numero }, ticket: { texto: ticket },
     descuento: presentarDescuento(total.utilidad, false), comparaciones: comparacionesDe(total),
     utilidad: presentarUtilidad(total.utilidad, false), margen: margenDe(total.utilidad), cobertura: coberturaDe(total.utilidad),
-    avisos: [], pagos: presentarPagos(total.pagos, total.venta_centavos, nombres),
+    avisos, pagos: presentarPagos(total.pagos, total.venta_centavos, nombres),
     detalle: { ...presentarDetalle({}, { ...total.utilidad, motivos: [], diferencias: [] }, false), cliente: null, mostrador: null },
   };
 }
@@ -349,7 +352,7 @@ export function filasCSVVentas(resumen) {
     const pendiente = t.venta_centavos === null;
     filas.push(filaCSV(resumen, { ...t, cliente_centavos: null, mostrador_centavos: null }, {
       nombre: total.nombre, estadoVentas: pendiente ? `Total pendiente${total.venta.detalle ? `. ${total.venta.detalle}` : ""}` : "Total",
-      subtotal: pendiente ? pesosPlanos(t.subtotal_centavos) : "", avisos: "", pagosTexto: total.pagos.texto,
+      subtotal: pendiente ? pesosPlanos(t.subtotal_centavos) : "", avisos: total.avisos.join(' | '), pagosTexto: total.pagos.texto,
     }));
   }
   return { encabezados: ENCABEZADOS_CSV_VENTAS, filas };
@@ -378,7 +381,8 @@ export function prepararSerieVentas(serie) {
       fila[clave] = p && p.estado === "con_datos" ? pesosParaGrafica(p.venta_centavos) : null;
       if (fila[clave] !== null) hayValores = true;
       const exacto = p && p.estado === "con_datos" ? pesosDeCentavos(p.venta_centavos) : null;
-      fila.info[clave] = { texto: exacto ? `${exacto}${p.parcial ? " (mes en curso)" : ""}` : "Sin datos de ventas" };
+      const ausencia = p?.estado === 'sin_mostrador' ? 'Sin ventas de mostrador cargadas' : 'Sin datos de ventas';
+      fila.info[clave] = { texto: exacto ? `${exacto}${p.parcial ? " (mes en curso)" : ""}` : ausencia };
     }
     return fila;
   });

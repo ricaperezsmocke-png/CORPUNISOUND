@@ -3,7 +3,7 @@
  *
  * Todo se calcula al consultar y no escribe nada. La cifra de ventas es la MISMA de Objetivos (ventaSicarTienda):
  * cliente real + mostrador, vigentes, sin internas. Importes en centavos como texto; lo desconocido es null, nunca 0.
- * Un periodo sin ninguna fila de venta (de ninguna clase) es "sin datos"; uno con solo canceladas es un cero observado.
+ * Un periodo sin ventas válidas es "sin datos"; una venta válida de importe cero sí es un cero observado.
  */
 const { ventaSicarTienda, rangoDelMes, NO_INTERNA } = require('./sicarVentaReal');
 const { fechaLocal } = require('./fechas');
@@ -48,12 +48,14 @@ const divisionRedondeada = (a, b) => (2n * a + b) / (2n * b);
 const texto = v => (v === null ? null : v.toString());
 
 // ── Lectura por tienda ────────────────────────────────────────────────────────────────────────────────────────
-const SQL_OBSERVADO = `SELECT EXISTS (SELECT 1 FROM sicar_ventas WHERE sucursal_id=@suc AND fecha_local >= @desde AND fecha_local < @hasta)
-  OR EXISTS (SELECT 1 FROM sicar_ventas_mostrador WHERE sucursal_id=@suc AND fecha_local >= @desde AND fecha_local < @hasta) AS hay`;
+const SQL_OBSERVADO = `SELECT EXISTS (SELECT 1 FROM sicar_ventas v
+  WHERE v.sucursal_id=@suc AND v.estado='vigente' AND v.fecha_local >= @desde AND v.fecha_local < @hasta AND ${NO_INTERNA('v')})
+  OR EXISTS (SELECT 1 FROM sicar_ventas_mostrador
+    WHERE sucursal_id=@suc AND estado='vigente' AND fecha_local >= @desde AND fecha_local < @hasta) AS hay`;
 const SQL_PRIMERA = `SELECT MIN(f) AS primera FROM (SELECT MIN(fecha_local) AS f FROM sicar_ventas WHERE sucursal_id=@suc
   UNION ALL SELECT MIN(fecha_local) FROM sicar_ventas_mostrador WHERE sucursal_id=@suc)`;
 
-// Venta oficial de un periodo; observado=false cuando no hay ni una fila de venta de ninguna clase.
+// Venta oficial de un periodo; observado=false cuando no hay ventas de la población de ventaSicarTienda.
 function ventaDelPeriodo(sqlite, sucursalId, { desde, hasta }) {
   const observado = !!sqlite.prepare(SQL_OBSERVADO).get({ suc: sucursalId, desde, hasta }).hay;
   if (!observado) return { observado, venta: null, numero: null, cliente: null, mostrador: null, motivo: null };
@@ -113,8 +115,9 @@ function resumirTienda(sqlite, sucursal, periodos) {
   const comparaciones = {}, numero = {}, ticket = {}, descuento = {}, crudas = {};
   for (const clave of ['anterior', 'anual']) {
     const periodo = periodos[clave];
-    const estado = estadoComparacion({ actualObservado: actual.observado, primeraFecha, referencia: periodo });
+    let estado = estadoComparacion({ actualObservado: actual.observado, primeraFecha, referencia: periodo });
     const ref = estado ? null : ventaDelPeriodo(sqlite, id, periodo);
+    if (ref?.motivo === 'sin_mostrador') estado = 'sin_referencia';
     // Referencia vacía con historia previa: "antes $0".
     const refVenta = ref ? (ref.venta ?? 0n) : null;
     const refNumero = ref ? (ref.numero ?? 0n) : null;
@@ -331,7 +334,7 @@ function compararTotal(resumenes, clave, medida) {
   const crudas = resumenes.map(r => r.crudas[clave]);
   const periodo = crudas[0].periodo;
   const estados = crudas.map(c => c.estado);
-  const estado = estados.includes('sin_historia') ? 'sin_historia' : estados.includes('sin_datos') ? 'sin_datos' : null;
+  const estado = ['sin_historia', 'sin_datos', 'sin_referencia'].find(e => estados.includes(e)) ?? null;
   const actual = estado ? null : sumar(crudas.map(c => c.actual[medida]));
   const referencia = estado ? null : sumar(crudas.map(c => (medida === 'venta' ? c.refVenta : c.refNumero)));
   return { estado, periodo, actual, referencia };
@@ -388,7 +391,7 @@ function consultarVentasMes(sqlite, { mes, ahora, sucursales }) {
   };
 }
 
-// Serie mensual inclusiva [desde, hasta]: mes sin filas → null (hueco), cero observado → '0'.
+// Serie mensual inclusiva [desde, hasta]: sin datos o sin mostrador se dibujan como huecos; cero válido → '0'.
 function consultarSerieVentas(sqlite, { desde, hasta, ahora, sucursales }) {
   const meses = [];
   for (let m = desde; m <= hasta; m = moverMes(m, 1)) meses.push(m);
@@ -396,7 +399,8 @@ function consultarSerieVentas(sqlite, { desde, hasta, ahora, sucursales }) {
   const tiendas = tiendasSicar(sqlite, sucursales);
   const series = tiendas.map(t => ({ sucursal_id: t.sucursal_id, puntos: meses.map(mes => {
     const p = ventaDelPeriodo(sqlite, t.sucursal_id, rangoDelMes(mes));
-    return { mes, venta_centavos: texto(p.venta), estado: p.observado ? 'con_datos' : 'sin_datos', parcial: mes === actual };
+    const estado = !p.observado ? 'sin_datos' : p.motivo === 'sin_mostrador' ? 'sin_mostrador' : 'con_datos';
+    return { mes, venta_centavos: texto(p.venta), estado, parcial: mes === actual };
   }) }));
   return { meses, tiendas, series };
 }
