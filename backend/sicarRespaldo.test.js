@@ -1313,12 +1313,41 @@ test('T1: TABLAS conserva las 76 anteriores y agrega costos de ventas al final',
   assert.deepEqual(TABLAS.slice(76), ['sicar_ventas_costos']);
 });
 
+// Venta del día en que CEDIS mandó costos (captura 2026-11-30 17:00 en la tienda): al reabrir sí puede congelarse.
+function sembrarVentaReciente(f, arts = ['7']) {
+  f.repo.aplicarLote({ sucursalId: 6, hash: 'inv-venta', lote: { batch_id: 'inv-venta', sequence: f.repo.estado(6).siguiente_secuencia,
+    mapping_version: 'v1', captured_at: '2026-11-30T23:00:00.000Z', clientes: [{ cli_id: '5', nombre: 'Ana' }],
+    ventas: [{ ven_id: '600', cli_id: '5', fecha_local: '2026-11-30T12:00:00', estado: 'vigente', total: `${200 * arts.length}.00`,
+      detalle: arts.map(art_id => ({ art_id, descripcion: 'Guitarra', cantidad: '1.0000', precio_con: '200.0000', precio_sin: '172.4138',
+        importe_con: '200.00', descuento_total: '0.00' })) }] } });
+}
+
+test('T4: copia 77 conserva motivos y congelados al reabrir, sin recalcularlos', async t => {
+  const f = preparar(t), g = preparar(t), s = api();
+  sembrarInventario(f);
+  sembrarVentaReciente(f, ['7', '8']);
+  const congelados = filasDe(f, 'sicar_ventas_costos');
+  assert.deepEqual(congelados.map(r => [r.art_id, r.costo_unitario_centavos, r.motivo]), [['7', '17415', null], ['8', null, 'articulo_sin_costo']]);
+  const m = await s.crearSnapshotSicar(f.repo, f.drive, { DB: f.DB, llave: LLAVE });
+  assert.equal(m.conteos.sicar_ventas_costos, 2);
+  s.configurarContexto(g.repo, { DB: g.DB, llave: LLAVE });
+  const p = await s.prepararRestauracionSicar(g.repo, f.drive, m);
+  try { p.aplicar(); } finally { p.liberar(); }
+  // Aunque el inventario restaurado ya tenga costo para el 8 y el del 7 cambie, la reapertura no toca filas existentes.
+  g.sqlite.exec(`UPDATE sicar_inventario_costos SET pre_compra_prom='999';
+    INSERT INTO sicar_inventario_costos SELECT sucursal_id, '8', estado, pre_compra_prom, precio_compra, impuestos, capturado_en, recibido_en
+      FROM sicar_inventario_costos WHERE art_id='7'`);
+  crearRepositorioSicar(g.sqlite, { reloj: () => new Date('2026-12-01T05:00:00.000Z') });
+  assert.deepEqual(filasDe(g, 'sicar_ventas_costos'), congelados);
+});
+
 for (const bandeja of [false, true]) {
   test(`T1: copia 76 restaura sobre 77 (bandeja=${bandeja})`, async t => {
     const f = preparar(t), g = preparar(t), s = api();
     if (bandeja) for (const db of [f, g]) require('./centroLeads/persistencia').inicializarPersistenciaCentroLeads(db.sqlite);
     sembrar(f);
     sembrarInventario(f);
+    sembrarVentaReciente(f);
     sinCongelados(f);
     // Sin congelados, el escritor conserva la generación auténtica de inventario: no se altera el manifiesto ni sus trozos.
     const m = await s.crearSnapshotSicar(f.repo, f.drive, { DB: f.DB, llave: LLAVE });
@@ -1334,6 +1363,10 @@ for (const bandeja of [false, true]) {
     for (const tabla of ['sicar_ventas', 'sicar_detalles', ...INVENTARIO]) assert.deepEqual(filasDe(g, tabla), filasDe(f, tabla), tabla);
     assert.deepEqual(g.sqlite.pragma('foreign_key_check'), []);
     assert.deepEqual(g.sqlite.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'preparacion_%'").all(), []);
+    // T4: al reabrir se evalúan las llaves restauradas con el costo DE LA COPIA, nunca con el borrado del destino.
+    crearRepositorioSicar(g.sqlite, { reloj: () => new Date('2026-12-01T05:00:00.000Z') });
+    assert.deepEqual(filasDe(g, 'sicar_ventas_costos').map(r => [r.sucursal_id, r.ven_id, r.art_id, r.costo_unitario_centavos, r.motivo]),
+      [[6, '600', '7', '17415', null]]);
   });
 
   test(`T1: copia 77 conserva congelados y motivos (bandeja=${bandeja})`, async t => {

@@ -96,10 +96,12 @@ test('motivo reintenta por costo sin reenviar venta; noviembre permanece tempora
   assert.equal(fila(sqlite)?.motivo, 'sin_costo_agente');
   aplicar(repo, lote('2', { existencias: [existencia('7', '100.000', null)] }));
   assert.equal(fila(sqlite).motivo, 'iva_pendiente');
-  assert.equal(fila(sqlite, '91').motivo, 'costo_no_es_del_dia');
+  // T4: un pendiente de noviembre ya no cabe en ninguna ventana; el reintento no lo recorre y nunca recibe costo de hoy.
+  assert.equal(fila(sqlite, '91').motivo, 'sin_costo_agente');
   aplicar(repo, lote('3', { existencias: [existencia()] }));
   assert.equal(fila(sqlite).costo_unitario_centavos, '11600');
-  assert.equal(fila(sqlite, '91').motivo, 'costo_no_es_del_dia');
+  assert.equal(fila(sqlite, '91').motivo, 'sin_costo_agente');
+  assert.equal(fila(sqlite, '91').costo_unitario_centavos, null);
 });
 
 test('reenvio reintenta motivo con fecha persistida y crea llaves nuevas', t => {

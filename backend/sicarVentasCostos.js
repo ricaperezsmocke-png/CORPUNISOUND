@@ -1,4 +1,5 @@
 const { normalizarCostoConIva, CRITERIO_SICAR4 } = require('./tableroInventario');
+const { fechaLocal } = require('./fechas');
 
 const TABLAS_COSTOS_VENTAS = Object.freeze(['sicar_ventas_costos']);
 const HORA_MS = 60 * 60 * 1000;
@@ -120,8 +121,13 @@ function crearRepositorioCostosVentas(sqlite) {
     WHERE sucursal_id=? AND ven_id=? AND art_id=?`);
   const costoActual = sqlite.prepare('SELECT * FROM sicar_inventario_costos WHERE sucursal_id=? AND art_id=?');
   const agente = sqlite.prepare('SELECT costos_recibidos_en FROM sicar_inventario_agentes WHERE sucursal_id=?');
-  const pendientes = sqlite.prepare(`SELECT ven_id FROM sicar_ventas_costos
-    WHERE sucursal_id=? AND art_id=? AND motivo IS NOT NULL`);
+  // Solo pendientes cuya venta todavía cabe en la ventana: uno de hace días ya no puede resolverse nunca.
+  const pendientes = sqlite.prepare(`SELECT c.ven_id FROM sicar_ventas_costos c
+    WHERE c.sucursal_id=@sucursalId AND c.art_id=@artId AND c.motivo IS NOT NULL
+      AND (EXISTS (SELECT 1 FROM sicar_ventas v WHERE v.sucursal_id=c.sucursal_id AND v.ven_id=c.ven_id
+          AND v.fecha_local >= @limite)
+        OR EXISTS (SELECT 1 FROM sicar_ventas_mostrador m WHERE m.sucursal_id=c.sucursal_id AND m.ven_id=c.ven_id
+          AND m.fecha_local >= @limite))`);
   const guardar = sqlite.prepare(`INSERT INTO sicar_ventas_costos
     (sucursal_id, ven_id, art_id, costo_unitario_centavos, fuente, criterio, costo_capturado_en, congelado_en, motivo)
     VALUES (@sucursalId, @venId, @art_id, @costo_unitario_centavos, @fuente, @criterio, @costo_capturado_en, @congelado_en, @motivo)
@@ -130,10 +136,11 @@ function crearRepositorioCostosVentas(sqlite) {
       costo_capturado_en=excluded.costo_capturado_en, congelado_en=excluded.congelado_en, motivo=excluded.motivo
     WHERE sicar_ventas_costos.motivo IS NOT NULL`);
 
-  function evaluarArticulos({ sucursalId, venId, ahora, artId = null }) {
+  function evaluarArticulos({ sucursalId, venId, ahora, artId = null, soloAusentes = false }) {
+    const conteo = { evaluadas: 0, congeladas: 0, pendientes: 0 };
     for (const articulo of articulosVenta.all({ sucursalId, venId, artId })) {
       const previo = existente.get(sucursalId, venId, articulo.art_id);
-      if (previo && previo.motivo === null) continue;
+      if (previo && (soloAusentes || previo.motivo === null)) continue;
       const costo = costoActual.get(sucursalId, articulo.art_id);
       if (costo) {
         // El inventario persiste TEXT JSON. Evidencia fiscal ilegible equivale a IVA pendiente.
@@ -143,7 +150,10 @@ function crearRepositorioCostosVentas(sqlite) {
       const evaluacion = evaluarCostoVenta({ fechaLocalVenta: articulo.fecha_local, costo,
         agenteConCostos: !!agente.get(sucursalId)?.costos_recibidos_en, recibidoEn: costo?.recibido_en, ahora });
       guardar.run({ sucursalId, venId, art_id: articulo.art_id, ...evaluacion });
+      conteo.evaluadas++;
+      conteo[evaluacion.motivo === null ? 'congeladas' : 'pendientes']++;
     }
+    return conteo;
   }
 
   function evaluarVenta({ sucursalId, venId, ahora }) {
@@ -152,13 +162,56 @@ function crearRepositorioCostosVentas(sqlite) {
 
   function reintentarArticulos({ sucursalId, artIds, ahora }) {
     for (const artId of new Set(artIds)) {
+      const limite = limiteReintento(ahora, costoActual.get(sucursalId, artId)?.capturado_en);
       // Usa el índice parcial de pendientes; un artículo ausente del detalle queda intacto.
-      for (const { ven_id: venId } of pendientes.all(sucursalId, artId)) {
+      for (const { ven_id: venId } of pendientes.all({ sucursalId, artId, limite })) {
         evaluarArticulos({ sucursalId, venId, ahora, artId });
       }
     }
   }
-  return { evaluarVenta, reintentarArticulos };
+
+  function evaluarAusentes({ sucursalId, venId, ahora }) {
+    return evaluarArticulos({ sucursalId, venId, ahora, soloAusentes: true });
+  }
+  return { evaluarVenta, reintentarArticulos, evaluarAusentes };
 }
 
-module.exports = { migrarCostosVentas, TABLAS_COSTOS_VENTAS, evaluarCostoVenta, crearRepositorioCostosVentas };
+// Fecha local mínima de una venta que todavía puede congelar: la captura no puede pasar de 24 h después de la venta.
+// Se toma el instante más temprano entre ahora y la captura (lote atrasado) y una hora de holgura; evaluarCostoVenta
+// sigue decidiendo exacto, este límite solo evita recorrer pendientes que ya no pueden resolverse.
+function limiteReintento(ahora, capturadoEn) {
+  const captura = instanteConZona(capturadoEn);
+  const base = Number.isFinite(captura) ? Math.min(ahora.getTime(), captura) : ahora.getTime();
+  const p = Object.fromEntries(FORMATO_MEXICO.formatToParts(new Date(base - 25 * HORA_MS)).map(({ type, value }) => [type, value]));
+  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:${p.second}`;
+}
+
+const DIAS_ARRANQUE = 3;
+// Al arrancar solo se evalúan llaves sin fila de ventas de los últimos 3 días locales. La historia vieja no recibe
+// fila (el tablero la reporta como anterior_a_costos al consultar) y un motivo ya creado no se reevalúa aquí.
+function evaluarVentasExistentes(sqlite, { ahora }) {
+  const desde = fechaLocal(new Date(ahora.getTime() - DIAS_ARRANQUE * 24 * HORA_MS));
+  const ausentes = sqlite.prepare(`
+    SELECT DISTINCT v.sucursal_id, v.ven_id FROM sicar_ventas v
+    JOIN sicar_detalles d ON d.sucursal_id=v.sucursal_id AND d.ven_id=v.ven_id
+    WHERE v.fecha_local >= @desde AND NOT EXISTS (SELECT 1 FROM sicar_ventas_costos c
+      WHERE c.sucursal_id=d.sucursal_id AND c.ven_id=d.ven_id AND c.art_id=d.art_id)
+    UNION
+    SELECT DISTINCT v.sucursal_id, v.ven_id FROM sicar_ventas_mostrador v
+    JOIN sicar_detalles_mostrador d ON d.sucursal_id=v.sucursal_id AND d.ven_id=v.ven_id
+    WHERE v.fecha_local >= @desde AND NOT EXISTS (SELECT 1 FROM sicar_ventas_costos c
+      WHERE c.sucursal_id=d.sucursal_id AND c.ven_id=d.ven_id AND c.art_id=d.art_id)`);
+  const costos = crearRepositorioCostosVentas(sqlite);
+  return sqlite.transaction(() => {
+    const total = { evaluadas: 0, congeladas: 0, pendientes: 0 };
+    for (const { sucursal_id: sucursalId, ven_id: venId } of ausentes.all({ desde })) {
+      const conteo = costos.evaluarAusentes({ sucursalId, venId, ahora });
+      for (const clave of Object.keys(total)) total[clave] += conteo[clave];
+    }
+    return total;
+  })();
+}
+
+module.exports = {
+  migrarCostosVentas, TABLAS_COSTOS_VENTAS, evaluarCostoVenta, crearRepositorioCostosVentas, evaluarVentasExistentes,
+};

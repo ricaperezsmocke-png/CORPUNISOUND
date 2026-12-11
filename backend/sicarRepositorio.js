@@ -5,7 +5,7 @@ const { observarExistencias } = require('./resurtido/existenciaDiaria');
 const { migrarVentaEnLinea } = require('./ventaEnLinea/migracion');
 const { observarFuentes } = require('./ventaEnLinea/observacion');
 const { migrarInventario, crearRepositorioInventario } = require('./sicarInventarioRepositorio');
-const { migrarCostosVentas, crearRepositorioCostosVentas } = require('./sicarVentasCostos');
+const { migrarCostosVentas, crearRepositorioCostosVentas, evaluarVentasExistentes } = require('./sicarVentasCostos');
 
 class ErrorSicar extends Error {
   constructor(codigo, mensaje, siguienteSecuencia) {
@@ -568,7 +568,7 @@ const MAX_INTENTOS_POR_TIENDA = 5000;
 const MARGEN_RELOJ_MS = 2 * 60000;
 const DIAS_RETENCION_INTENTOS = 30;
 
-function crearRepositorioSicar(sqlite, { clientesNativos, alGuardarCompras } = {}) {
+function crearRepositorioSicar(sqlite, { clientesNativos, alGuardarCompras, reloj = () => new Date() } = {}) {
   sqlite.pragma('foreign_keys = ON');
   if (sqlite.pragma('foreign_keys', { simple: true }) !== 1) {
     throw new ErrorSicar('FK_DESACTIVADAS', 'No se pudieron activar las claves foráneas.');
@@ -642,6 +642,10 @@ function crearRepositorioSicar(sqlite, { clientesNativos, alGuardarCompras } = {
     // Recorrido completo: siembra la foto la primera vez y detecta cambios que no pasaron por un lote (restauración).
     observarFuentes(sqlite);
   })();
+  // Ventas recientes ya guardadas que aún no tienen fila de costo (base anterior o restauración): una sola vez por llave,
+  // en su propia transacción. Si falla, se revierte completo y el sistema arranca igual: la siguiente apertura lo completa.
+  try { evaluarVentasExistentes(sqlite, { ahora: reloj() }); }
+  catch (e) { console.error('SICAR_COSTOS_ARRANQUE_FALLO', e.message); }
   const sentencias = prepararEscrituras(sqlite);
   const inventario = crearRepositorioInventario(sqlite);
   const costosVentas = crearRepositorioCostosVentas(sqlite);
