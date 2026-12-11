@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const Database = require('better-sqlite3');
 const { crearRepositorioSicar } = require('./sicarRepositorio');
 const { ventaSicarDelMes } = require('./objetivosAvance');
-const { periodosVentas, consultarVentasMes, consultarSerieVentas } = require('./tableroVentas');
+const { periodosVentas, consultarVentasMes, consultarSerieVentas, consultarUtilidadTienda } = require('./tableroVentas');
 
 const DIC_10 = new Date('2026-12-10T18:00:00.000Z'); // 10 de diciembre, 12:00 en la tienda
 const SUCURSALES = [{ id: 1, nombre: 'Ocosingo' }, { id: 2, nombre: 'Yajalón' }, { id: 5, nombre: 'MercadoLibre' },
@@ -235,4 +235,126 @@ test('serie de doce meses con huecos y ceros observados', t => {
   assert.deepEqual(oco[4], { mes: '2026-05', venta_centavos: '0', estado: 'con_datos', parcial: false });
   assert.deepEqual(oco[11], { mes: '2026-12', venta_centavos: '2500', estado: 'con_datos', parcial: true });
   assert.ok(serie.series.find(x => x.sucursal_id === 7).puntos.every(p => p.venta_centavos === null));
+});
+
+// ── Tarea 6: utilidad, margen, cobertura y descuentos ─────────────────────────────────────────────────────────
+const NOV = { sucursal_id: 1, desde: '2026-11-01', hasta: '2026-12-01' };
+const utilidadDe = (sqlite, rango = NOV) => consultarUtilidadTienda(sqlite, rango);
+
+test('utilidad incompleta no resta descuento dos veces', t => {
+  const { sqlite, s } = prepararDB(t);
+  const v = s.venta(1, { cli: '7', centavos: 25000, detalles: [{ art: '7', cantidad: '1.5000', importe: 20000, descuento: 400 },
+    { art: '8', importe: 5000 }] });
+  s.costo(1, v, '7', '11600');
+  s.motivo(1, v, '8', 'articulo_sin_costo');
+  const u = utilidadDe(sqlite);
+  assert.deepEqual(u, {
+    estado: 'incompleta', utilidad_centavos: '2600', costo_centavos: '17400', vendido_con_costo_centavos: '20000',
+    vendido_sin_costo_centavos: '5000', renglones_con_costo: 1, renglones_sin_costo: 1, margen_porcentaje: '13.00',
+    cobertura_porcentaje: '80.00', motivos: [{ motivo: 'articulo_sin_costo', renglones: 1, vendido_centavos: '5000' }],
+    diferencias: [], descuento_centavos: '400', descuento_porcentaje: '1.57',
+  });
+});
+
+test('articulo repetido conserva renglones y nunca usa el costo actual', t => {
+  const { sqlite, s } = prepararDB(t);
+  const v = s.venta(1, { cli: '7', centavos: 23000, detalles: [{ art: '7', cantidad: '1.0000', importe: 15000 },
+    { art: '7', cantidad: '0.5000', importe: 8000 }] });
+  s.costo(1, v, '7', '11600');
+  const antes = utilidadDe(sqlite);
+  assert.deepEqual([antes.costo_centavos, antes.utilidad_centavos, antes.renglones_con_costo, antes.estado], ['17400', '5600', 2, 'completa']);
+  assert.equal(sqlite.prepare('SELECT count(*) n FROM sicar_ventas_costos').get().n, 1);
+  sqlite.prepare(`INSERT INTO sicar_inventario_costos (sucursal_id, art_id, estado, pre_compra_prom, precio_compra, impuestos,
+    capturado_en, recibido_en) VALUES (1, '7', 'disponible', '172.414', '172.414', ?, 'x', 'x')`)
+    .run(JSON.stringify([{ imp_id: '1', tasa: '16.000000', tras: 1, status: 1, tipo_factor: 'Tasa' }]));
+  assert.deepEqual(utilidadDe(sqlite), antes);
+  // 0.5 × 101 = 50.5 → 51 (medio hacia arriba, por renglón).
+  const w = s.venta(2, { cli: '7', centavos: 100, detalles: [{ art: '9', cantidad: '0.5000', importe: 100 }] });
+  s.costo(2, w, '9', '101');
+  assert.equal(utilidadDe(sqlite, { ...NOV, sucursal_id: 2 }).costo_centavos, '51');
+});
+
+test('sin costos no es utilidad cero', t => {
+  const { sqlite, s } = prepararDB(t);
+  const v = s.venta(1, { cli: '7', centavos: 25000, detalles: [{ art: '7', importe: 20000 }, { art: '8', importe: 5000 }] });
+  s.motivo(1, v, '7', 'sin_costo_agente');
+  s.motivo(1, v, '8', 'iva_pendiente');
+  const u = utilidadDe(sqlite);
+  assert.deepEqual([u.estado, u.utilidad_centavos, u.margen_porcentaje, u.costo_centavos, u.vendido_sin_costo_centavos, u.cobertura_porcentaje],
+    ['sin_costos', null, null, null, '25000', '0.00']);
+  assert.deepEqual(u.motivos.map(m => m.motivo), ['iva_pendiente', 'sin_costo_agente']);
+  const vacio = utilidadDe(sqlite, { ...NOV, sucursal_id: 9 });
+  assert.deepEqual([vacio.estado, vacio.cobertura_porcentaje, vacio.utilidad_centavos, vacio.descuento_porcentaje],
+    ['sin_ventas', null, null, null]);
+  // Importe cero observado con costo 100: utilidad -100, margen sin base.
+  const cero = s.venta(2, { cli: '7', centavos: 0, detalles: [{ art: '7', importe: 0 }] });
+  s.costo(2, cero, '7', '100');
+  const negativa = utilidadDe(sqlite, { ...NOV, sucursal_id: 2 });
+  assert.deepEqual([negativa.utilidad_centavos, negativa.margen_porcentaje, negativa.cobertura_porcentaje], ['-100', null, null]);
+  // Canceladas, excluidas e internas no aportan; un congelado huérfano tampoco.
+  const c = s.venta(3, { cli: '7', estado: 'cancelada', centavos: 5000, detalles: [{ art: '7', importe: 5000 }] });
+  s.motivo(3, c, '7', 'iva_pendiente');
+  s.venta(3, { estado: 'excluida', centavos: 5000, detalles: [{ art: '7', importe: 5000 }] });
+  s.interna(3, '9');
+  const i = s.venta(3, { cli: '9', centavos: 5000, detalles: [{ art: '7', importe: 5000 }] });
+  s.costo(3, i, '7', '100');
+  s.costo(3, 'huerfana', '7', '100');
+  const nada = utilidadDe(sqlite, { ...NOV, sucursal_id: 3 });
+  assert.deepEqual([nada.estado, nada.renglones_con_costo, nada.renglones_sin_costo, nada.motivos], ['sin_ventas', 0, 0, []]);
+});
+
+test('renglon sin fila de costo se reporta anterior_a_costos sin escribir', t => {
+  const { sqlite, s } = prepararDB(t);
+  s.venta(1, { cli: '7', centavos: 5000, detalles: [{ art: '7', importe: 5000 }] });
+  s.venta(1, { centavos: 3000, detalles: [{ art: '8', importe: 3000 }] });
+  const u = utilidadDe(sqlite);
+  assert.deepEqual(u.motivos, [{ motivo: 'anterior_a_costos', renglones: 2, vendido_centavos: '8000' }]);
+  assert.equal(sqlite.prepare('SELECT count(*) n FROM sicar_ventas_costos').get().n, 0);
+});
+
+test('diferencias y total', t => {
+  let { sqlite, s } = prepararDB(t);
+  const a = s.venta(1, { cli: '7', ven: 'a', centavos: 10100, detalles: [{ art: '7', importe: 10000 }] });
+  const b = s.venta(1, { cli: '7', ven: 'b', centavos: 10101, detalles: [{ art: '7', importe: 10000 }] });
+  const m1 = s.venta(1, { ven: 'm1', centavos: 9900, detalles: [{ art: '7', importe: 10000 }] });
+  const m2 = s.venta(1, { ven: 'm2', centavos: 9899, detalles: [{ art: '7', importe: 10000 }] });
+  for (const v of [a, b, m1, m2]) s.costo(1, v, '7', '5000');
+  const u = utilidadDe(sqlite);
+  assert.deepEqual(u.diferencias, [
+    { ven_id: 'b', origen: 'cliente', total_centavos: '10101', detalles_centavos: '10000', diferencia_centavos: '101', cuadra: false },
+    { ven_id: 'm2', origen: 'mostrador', total_centavos: '9899', detalles_centavos: '10000', diferencia_centavos: '-101', cuadra: null },
+  ]);
+  assert.equal(u.estado, 'incompleta', 'una diferencia mayor a $1 no deja la utilidad como completa');
+  // Cabecera con importe y sin detalles: no hay base de utilidad, ni completa ni margen cero.
+  s.venta(2, { cli: '7', ven: 'h', centavos: 5000 });
+  const sinBase = utilidadDe(sqlite, { ...NOV, sucursal_id: 2 });
+  assert.deepEqual([sinBase.estado, sinBase.utilidad_centavos, sinBase.margen_porcentaje, sinBase.cobertura_porcentaje],
+    ['sin_detalle', null, null, '0.00']);
+  assert.deepEqual(sinBase.diferencias.map(d => [d.ven_id, d.diferencia_centavos]), [['h', '5000']]);
+  // Total: tienda 6 completa + tienda 7 incompleta → total incompleto; margen global sobre sumas.
+  ({ sqlite, s } = prepararDB(t));
+  const c = s.venta(6, { cli: '7', centavos: 10000, detalles: [{ art: '7', importe: 10000 }] });
+  s.costo(6, c, '7', '6000');
+  const d = s.venta(7, { cli: '7', centavos: 30000, detalles: [{ art: '7', importe: 20000 }, { art: '8', importe: 10000 }] });
+  s.costo(7, d, '7', '18000');
+  s.motivo(7, d, '8', 'sin_costo_agente');
+  const r = mesDe(sqlite, '2026-11');
+  assert.equal(tiendaDe(r, 6).utilidad.estado, 'completa');
+  assert.equal(tiendaDe(r, 7).utilidad.estado, 'incompleta');
+  assert.deepEqual(r.total.utilidad, { estado: 'incompleta', utilidad_centavos: '6000', costo_centavos: '24000',
+    vendido_con_costo_centavos: '30000', vendido_sin_costo_centavos: '10000', renglones_con_costo: 2, renglones_sin_costo: 1,
+    margen_porcentaje: '20.00', cobertura_porcentaje: '75.00', descuento_centavos: '0', descuento_porcentaje: '0.00' });
+});
+
+test('peso del descuento', t => {
+  const { sqlite, s } = prepararDB(t);
+  s.venta(1, { cli: '7', centavos: 9600, detalles: [{ art: '7', importe: 9600, descuento: 400 }] });
+  s.venta(1, { centavos: 10000, detalles: [{ art: '8', importe: 10000, descuento: 0 }] });
+  s.interna(1, '9');
+  s.venta(1, { cli: '9', centavos: 5000, detalles: [{ art: '7', importe: 5000, descuento: 5000 }] });
+  s.venta(1, { cli: '7', estado: 'cancelada', centavos: 5000, detalles: [{ art: '7', importe: 5000, descuento: 5000 }] });
+  const u = utilidadDe(sqlite);
+  assert.deepEqual([u.descuento_centavos, u.descuento_porcentaje, u.estado], ['400', '2.00', 'sin_costos']);
+  const r = mesDe(sqlite, '2026-11');
+  assert.deepEqual([tiendaDe(r, 1).utilidad.descuento_centavos, r.total.utilidad.descuento_porcentaje], ['400', '2.00']);
 });

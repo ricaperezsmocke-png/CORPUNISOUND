@@ -5,7 +5,7 @@
  * cliente real + mostrador, vigentes, sin internas. Importes en centavos como texto; lo desconocido es null, nunca 0.
  * Un periodo sin ninguna fila de venta (de ninguna clase) es "sin datos"; uno con solo canceladas es un cero observado.
  */
-const { ventaSicarTienda, rangoDelMes } = require('./sicarVentaReal');
+const { ventaSicarTienda, rangoDelMes, NO_INTERNA } = require('./sicarVentaReal');
 const { fechaLocal } = require('./fechas');
 const { tipoDeTienda } = require('./tableroInventario');
 
@@ -105,15 +105,126 @@ function resumirTienda(sqlite, sucursal, periodos) {
       referencia: ref && refNumero > 0n ? divisionRedondeada(refVenta, refNumero) : null, sufijo: '_centavos' }));
   }
   const avisos = oficial.observado && oficial.motivo ? [oficial.motivo] : [];
+  const utilidad = acumularUtilidad(sqlite, { sucursal_id: id, ...rangoDelMes(periodos.mes) });
   return {
     tienda: {
       sucursal_id: id, nombre: sucursal.nombre, estado: oficial.observado ? 'con_datos' : 'sin_datos', avisos,
       venta_centavos: texto(oficial.venta), cliente_centavos: texto(oficial.cliente), mostrador_centavos: texto(oficial.mostrador),
       numero_ventas: oficial.numero === null ? null : Number(oficial.numero), ticket_promedio_centavos: texto(ticketDe(oficial)),
       primera_fecha: primeraFecha, comparaciones, comparaciones_numero_ventas: numero, comparaciones_ticket: ticket,
+      utilidad: consultarUtilidadDe(utilidad),
     },
-    oficial, crudas,
+    oficial, crudas, utilidad: utilidad.a,
   };
+}
+
+// ── Utilidad bruta con costo congelado (tarea 6) ─────────────────────────────────────────────────────────────
+// Misma población que ventaSicarTienda: cliente no interno vigente + mostrador vigente. LEFT JOIN para no perder faltantes.
+const SQL_RENGLONES = `
+  SELECT d.importe_centavos AS importe, d.descuento_centavos AS descuento, d.cantidad,
+    c.costo_unitario_centavos AS unitario, c.motivo, (c.sucursal_id IS NULL) AS sin_fila
+  FROM sicar_ventas v JOIN sicar_detalles d ON d.sucursal_id=v.sucursal_id AND d.ven_id=v.ven_id
+  LEFT JOIN sicar_ventas_costos c ON c.sucursal_id=d.sucursal_id AND c.ven_id=d.ven_id AND c.art_id=d.art_id
+  WHERE v.sucursal_id=@suc AND v.estado='vigente' AND v.fecha_local >= @desde AND v.fecha_local < @hasta AND ${NO_INTERNA('v')}
+  UNION ALL
+  SELECT d.importe_centavos, d.descuento_centavos, d.cantidad, c.costo_unitario_centavos, c.motivo, (c.sucursal_id IS NULL)
+  FROM sicar_ventas_mostrador v JOIN sicar_detalles_mostrador d ON d.sucursal_id=v.sucursal_id AND d.ven_id=v.ven_id
+  LEFT JOIN sicar_ventas_costos c ON c.sucursal_id=d.sucursal_id AND c.ven_id=d.ven_id AND c.art_id=d.art_id
+  WHERE v.sucursal_id=@suc AND v.estado='vigente' AND v.fecha_local >= @desde AND v.fecha_local < @hasta`;
+const SQL_CABECERAS = `
+  SELECT v.ven_id, 'cliente' AS origen, v.total_centavos AS total, v.cuadra,
+    (SELECT COALESCE(SUM(d.importe_centavos), 0) FROM sicar_detalles d WHERE d.sucursal_id=v.sucursal_id AND d.ven_id=v.ven_id) AS detalles
+  FROM sicar_ventas v
+  WHERE v.sucursal_id=@suc AND v.estado='vigente' AND v.fecha_local >= @desde AND v.fecha_local < @hasta AND ${NO_INTERNA('v')}
+  UNION ALL
+  SELECT v.ven_id, 'mostrador', v.total_centavos, NULL,
+    (SELECT COALESCE(SUM(d.importe_centavos), 0) FROM sicar_detalles_mostrador d WHERE d.sucursal_id=v.sucursal_id AND d.ven_id=v.ven_id)
+  FROM sicar_ventas_mostrador v
+  WHERE v.sucursal_id=@suc AND v.estado='vigente' AND v.fecha_local >= @desde AND v.fecha_local < @hasta
+  ORDER BY 2, 1`;
+const TOLERANCIA_DIFERENCIA = 100n; // $1.00 por redondeos de SICAR
+const CANTIDAD = /^(-?)(\d+)(?:\.(\d{1,4}))?$/;
+
+// Costo del renglón = unitario congelado × cantidad, redondeado medio hacia arriba (lejos de cero) DESPUÉS de multiplicar.
+function costoRenglon(unitario, cantidad) {
+  const p = typeof cantidad === 'string' ? CANTIDAD.exec(cantidad) : null;
+  if (!p) return null;
+  const diezmilesimas = BigInt(p[2] + (p[3] ?? '').padEnd(4, '0'));
+  const absoluto = (2n * BigInt(unitario) * diezmilesimas + 10000n) / 20000n;
+  return p[1] === '-' ? -absoluto : absoluto;
+}
+
+function estadoUtilidad({ conCosto, sinCosto, hayVentas, hayDiferencias }) {
+  if (!hayVentas && !conCosto && !sinCosto) return 'sin_ventas';
+  if (!conCosto) return sinCosto ? 'sin_costos' : 'sin_detalle';
+  return sinCosto || hayDiferencias ? 'incompleta' : 'completa';
+}
+
+function salidaUtilidad(a) {
+  const conCosto = a.renglones_con > 0;
+  return {
+    estado: a.estado, utilidad_centavos: conCosto ? texto(a.vendidoCon - a.costo) : null, costo_centavos: conCosto ? texto(a.costo) : null,
+    vendido_con_costo_centavos: texto(a.vendidoCon), vendido_sin_costo_centavos: texto(a.vendidoSin),
+    renglones_con_costo: a.renglones_con, renglones_sin_costo: a.renglones_sin,
+    margen_porcentaje: conCosto ? porcentajeTexto(a.vendidoCon - a.costo, a.vendidoCon) : null,
+    cobertura_porcentaje: porcentajeTexto(a.vendidoCon, a.ventaOficial),
+  };
+}
+const pesoDescuento = (descuento, importe) => ({ descuento_centavos: texto(descuento), descuento_porcentaje: porcentajeTexto(descuento, importe + descuento) });
+
+function acumularUtilidad(sqlite, { sucursal_id, desde, hasta }) {
+  const params = { suc: sucursal_id, desde, hasta };
+  const a = { costo: 0n, vendidoCon: 0n, vendidoSin: 0n, renglones_con: 0, renglones_sin: 0, importe: 0n, descuento: 0n, ventaOficial: 0n };
+  const motivos = new Map();
+  for (const r of sqlite.prepare(SQL_RENGLONES).all(params)) {
+    const importe = BigInt(r.importe);
+    a.importe += importe;
+    a.descuento += BigInt(r.descuento);
+    const costo = r.unitario === null ? null : costoRenglon(r.unitario, r.cantidad);
+    if (costo !== null) {
+      a.costo += costo;
+      a.vendidoCon += importe;
+      a.renglones_con++;
+      continue;
+    }
+    // Sin fila: venta anterior a los costos (o restaurada); se informa al consultar, nunca se escribe ni se toma como cero.
+    const motivo = r.sin_fila ? 'anterior_a_costos' : (r.motivo ?? 'cantidad_invalida');
+    const m = motivos.get(motivo) ?? { motivo, renglones: 0, vendido: 0n };
+    m.renglones++;
+    m.vendido += importe;
+    motivos.set(motivo, m);
+    a.vendidoSin += importe;
+    a.renglones_sin++;
+  }
+  const cabeceras = sqlite.prepare(SQL_CABECERAS).all(params);
+  a.ventaOficial = sumar(cabeceras.map(c => BigInt(c.total)));
+  const diferencias = cabeceras.map(c => ({ c, diferencia: BigInt(c.total) - BigInt(c.detalles) }))
+    .filter(({ diferencia }) => (diferencia < 0n ? -diferencia : diferencia) > TOLERANCIA_DIFERENCIA)
+    .map(({ c, diferencia }) => ({ ven_id: c.ven_id, origen: c.origen, total_centavos: String(c.total), detalles_centavos: String(c.detalles),
+      diferencia_centavos: texto(diferencia), cuadra: c.cuadra === null ? null : c.cuadra === 1 }));
+  a.estado = estadoUtilidad({ conCosto: a.renglones_con > 0, sinCosto: a.renglones_sin > 0, hayVentas: cabeceras.length > 0,
+    hayDiferencias: diferencias.length > 0 });
+  return { a, motivos: [...motivos.values()].sort((x, y) => (x.motivo < y.motivo ? -1 : 1)), diferencias };
+}
+
+function consultarUtilidadTienda(sqlite, rango) {
+  return consultarUtilidadDe(acumularUtilidad(sqlite, rango));
+}
+function consultarUtilidadDe({ a, motivos, diferencias }) {
+  return { ...salidaUtilidad(a), motivos: motivos.map(m => ({ motivo: m.motivo, renglones: m.renglones, vendido_centavos: texto(m.vendido) })),
+    diferencias, ...pesoDescuento(a.descuento, a.importe) };
+}
+
+// Total: suma lo conocido; solo es completa si todas las tiendas lo son (o no vendieron) y ninguna quedó sin datos.
+function totalUtilidad(acumulados, tiendasSinDatos) {
+  const t = { costo: 0n, vendidoCon: 0n, vendidoSin: 0n, renglones_con: 0, renglones_sin: 0, importe: 0n, descuento: 0n, ventaOficial: 0n };
+  for (const a of acumulados) for (const k of Object.keys(t)) t[k] += a[k];
+  const estados = acumulados.map(a => a.estado);
+  const completa = tiendasSinDatos === 0 && estados.includes('completa') && estados.every(e => e === 'completa' || e === 'sin_ventas');
+  // Si no es completa, nunca se presenta como tal: con algo de costo es "incompleta"; sin costo, "sin_costos" o "sin_detalle".
+  t.estado = completa ? 'completa' : estadoUtilidad({ conCosto: t.renglones_con > 0, sinCosto: t.renglones_sin > 0,
+    hayVentas: estados.some(e => e !== 'sin_ventas'), hayDiferencias: true });
+  return { ...salidaUtilidad(t), ...pesoDescuento(t.descuento, t.importe) };
 }
 
 // Tiendas con agente SICAR (sicar_tiendas), sin MercadoLibre; el nombre sale del catálogo de sucursales.
@@ -162,6 +273,7 @@ function resumirTotal(resumenes) {
     numero_ventas: numero === null ? null : Number(numero),
     ticket_promedio_centavos: venta !== null && numero > 0n ? texto(divisionRedondeada(venta, numero)) : null,
     comparaciones, comparaciones_numero_ventas: numeroComp, comparaciones_ticket: ticketComp,
+    utilidad: totalUtilidad(resumenes.map(r => r.utilidad), sinDatos.length),
   };
 }
 
@@ -189,4 +301,6 @@ function consultarSerieVentas(sqlite, { desde, hasta, ahora, sucursales }) {
   return { meses, tiendas, series };
 }
 
-module.exports = { periodosVentas, consultarVentasMes, consultarSerieVentas, moverMes, porcentajeTexto, LEYENDA };
+module.exports = {
+  periodosVentas, consultarVentasMes, consultarSerieVentas, consultarUtilidadTienda, moverMes, porcentajeTexto, LEYENDA,
+};
