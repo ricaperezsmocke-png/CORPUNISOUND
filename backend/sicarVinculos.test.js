@@ -29,7 +29,7 @@ before(async () => {
   base = `http://127.0.0.1:${servidor.address().port}`;
 });
 beforeEach(() => {
-  for (const tabla of ['decisiones', 'vinculos', 'detalles', 'ventas', 'clientes', 'intentos', 'envios', 'llaves', 'tiendas']) {
+  for (const tabla of ['ventas_costos', 'decisiones', 'vinculos', 'detalles', 'ventas', 'clientes', 'intentos', 'envios', 'llaves', 'tiendas']) {
     sqlite.exec(`DELETE FROM sicar_${tabla}`);
   }
   app.DB.crm.clientes = [nativo()];

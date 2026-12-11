@@ -135,6 +135,8 @@ test('una base solo con conversaciones (sin SICAR) también entra al respaldo', 
 test('sin tablas de la bandeja el respaldo sigue con la generación de 30 tablas', async t => {
   const f = preparar(t), s = api();
   sembrar(f);
+  // Generación vieja: sin costos congelados (la ingesta de hoy los crea al sembrar).
+  f.sqlite.exec('DELETE FROM sicar_ventas_costos');
   const m = await s.crearSnapshotSicar(f.repo, f.drive, { DB: f.DB, llave: LLAVE });
   assert.equal(Object.keys(m.conteos).length, 30);
   assert.equal(m.version_leads, undefined);
