@@ -63,7 +63,7 @@ function periodoCSV(resumen) {
 const ESTADOS_COMPARACION = {
   comparable: "Comparable",
   referencia_cero: "Antes no vendió",
-  sin_historia: "Sin historia: la tienda aún no vendía en ese periodo",
+  sin_historia: "No hay historia cargada suficiente para comparar",
   sin_datos: "Sin datos de ventas este mes",
   sin_referencia: "Sin referencia para comparar",
 };
@@ -132,6 +132,7 @@ const MOTIVOS_COSTO = {
   costo_no_es_del_dia: "El costo recibido no es del día de la venta",
   anterior_a_costos: "Venta de antes de que el sistema empezara a guardar costos",
   cantidad_invalida: "Cantidad de piezas no válida en SICAR",
+  sin_detalle: "Ventas sin detalle de artículos",
 };
 export const textoMotivoCosto = (m) => MOTIVOS_COSTO[m] || `Otro motivo (${m})`;
 
@@ -141,12 +142,15 @@ const ESTADOS_UTILIDAD = {
   sin_costos: "Sin costos: ningún artículo vendido tiene costo",
   sin_detalle: "Sin detalle: SICAR no mandó los artículos de estas ventas",
   sin_ventas: "Sin ventas en el mes",
+  sin_datos: "Sin datos de ventas",
 };
 const textoEstadoUtilidad = (e) => ESTADOS_UTILIDAD[e] || "Estado desconocido";
 
 function presentarUtilidad(u, sinDatosDeVentas) {
   const base = { etiqueta: ROTULO_UTILIDAD, estado: u?.estado ?? null };
-  if (sinDatosDeVentas) return { ...base, texto: "Sin datos de ventas", titulo: null, parcial: false, conocida: false };
+  if (sinDatosDeVentas || u?.estado === 'sin_datos') {
+    return { ...base, texto: "Sin datos de ventas", titulo: null, parcial: false, conocida: false };
+  }
   if (!u) return { ...base, texto: "Sin dato", titulo: null, parcial: false, conocida: false };
   const cifra = pesosDeCentavos(u.utilidad_centavos);
   if (u.estado === "completa" && cifra) return { ...base, texto: cifra, titulo: "Completa", parcial: false, conocida: true };
@@ -228,13 +232,15 @@ function presentarDescuento(u, sinDatos) {
 function presentarDetalle(t, u, sinDatos) {
   if (sinDatos) return { cliente: null, mostrador: null, vendidoSinCosto: null, renglonesSinCosto: null, motivos: [], diferencias: [] };
   return {
-    cliente: pesosDeCentavos(t.cliente_centavos), mostrador: pesosDeCentavos(t.mostrador_centavos),
+    cliente: pesosDeCentavos(t.cliente_centavos),
+    mostrador: t.avisos?.includes('sin_mostrador') ? 'Sin datos' : pesosDeCentavos(t.mostrador_centavos),
     costo: pesosDeCentavos(u?.costo_centavos), vendidoConCosto: pesosDeCentavos(u?.vendido_con_costo_centavos),
     vendidoSinCosto: pesosDeCentavos(u?.vendido_sin_costo_centavos),
     renglonesSinCosto: Number.isInteger(u?.renglones_sin_costo) ? plural(u.renglones_sin_costo, "renglón", "renglones") : null,
     estadoUtilidad: textoEstadoUtilidad(u?.estado),
     motivos: (u?.motivos || []).map((m) => ({ clave: m.motivo, texto: textoMotivoCosto(m.motivo),
-      renglones: plural(m.renglones, "renglón", "renglones"), vendido: pesosDeCentavos(m.vendido_centavos) || "Sin dato" })),
+      renglones: m.ventas === undefined ? plural(m.renglones, "renglón", "renglones") : plural(m.ventas, 'venta', 'ventas'),
+      vendido: pesosDeCentavos(m.vendido_centavos) || "Sin dato" })),
     diferencias: (u?.diferencias || []).map((d) => ({ clave: `${d.origen}-${d.ven_id}`, venta: d.ven_id,
       origen: d.origen === "mostrador" ? "Mostrador" : "Cliente", total: pesosDeCentavos(d.total_centavos) || "Sin dato",
       detalles: pesosDeCentavos(d.detalles_centavos) || "Sin dato", diferencia: pesosDeCentavos(d.diferencia_centavos) || "Sin dato" })),
@@ -310,10 +316,10 @@ function formaPlana(pagos, id) {
 
 function filaCSV(resumen, t, { nombre, estadoVentas, subtotal, avisos, pagosTexto }) {
   const u = t.utilidad || {};
-  const sinDatos = t.estado === "sin_datos";
+  const sinDatos = t.estado === "sin_datos" || u.estado === 'sin_datos';
   return [
     resumen.mes, periodoCSV(resumen), nombre, estadoVentas, pesosPlanos(t.venta_centavos), subtotal,
-    pesosPlanos(t.cliente_centavos), pesosPlanos(t.mostrador_centavos),
+    pesosPlanos(t.cliente_centavos), t.avisos?.includes('sin_mostrador') ? '' : pesosPlanos(t.mostrador_centavos),
     Number.isInteger(t.numero_ventas) ? String(t.numero_ventas) : "", pesosPlanos(t.ticket_promedio_centavos),
     sinDatos ? "" : pesosPlanos(u.descuento_centavos), sinDatos ? "" : u.descuento_porcentaje ?? "",
     ...COLUMNAS_COMPARACION.flatMap(([campo, medida]) => [...celdasComparacion(t[campo]?.anterior, medida),
@@ -387,6 +393,21 @@ export function combinarRespuestas(resumen, serie) {
   return { resumen: resumen.datos, serie: serie.datos };
 }
 
+export async function recibirCargaVentas({ control, turno, resumen, serie, onCambio, onDenegado }) {
+  const publicar = (datos) => {
+    const resultado = control.aceptar(turno, datos);
+    if (resultado === 'descartado') return;
+    onCambio(control.estado());
+    if (resultado === 'denegado') onDenegado?.();
+  };
+  const observar = (respuesta) => {
+    if (respuesta?.denegado) publicar(respuesta);
+    return respuesta;
+  };
+  const [r, s] = await Promise.all([resumen.then(observar), serie.then(observar)]);
+  publicar(combinarRespuestas(r, s));
+}
+
 /**
  * Turnos de carga de la sección. Solo la última petición puede pintar; cambiar de mes borra las cifras del anterior;
  * un «sin permiso» o cerrar la pantalla borra todo e invalida para siempre las respuestas que sigan en camino.
@@ -408,11 +429,12 @@ export function crearControlCargaVentas() {
       return turno;
     },
     aceptar(t, resultado) {
-      if (cerrado || t !== turno) return "descartado";
+      if (cerrado) return "descartado";
       if (!resultado || resultado.denegado) {
         borrar(true);
         return "denegado";
       }
+      if (t !== turno) return "descartado";
       if (resultado.error) actual = { ...actual, cargando: false, resumen: null, serie: null, error: resultado.error };
       else actual = { ...actual, cargando: false, resumen: resultado.resumen, serie: resultado.serie, error: null };
       return "aceptado";

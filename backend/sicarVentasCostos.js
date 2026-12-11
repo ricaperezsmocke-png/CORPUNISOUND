@@ -102,6 +102,10 @@ function migrarCostosVentas(sqlite) {
     );
     CREATE INDEX IF NOT EXISTS sicar_ventas_costos_pendientes
       ON sicar_ventas_costos(sucursal_id, art_id, ven_id) WHERE motivo IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS sicar_ventas_fecha_costos
+      ON sicar_ventas(sucursal_id, fecha_local, ven_id);
+    CREATE INDEX IF NOT EXISTS sicar_mostrador_fecha_costos
+      ON sicar_ventas_mostrador(sucursal_id, fecha_local, ven_id);
   `);
 }
 
@@ -122,12 +126,16 @@ function crearRepositorioCostosVentas(sqlite) {
   const costoActual = sqlite.prepare('SELECT * FROM sicar_inventario_costos WHERE sucursal_id=? AND art_id=?');
   const agente = sqlite.prepare('SELECT costos_recibidos_en FROM sicar_inventario_agentes WHERE sucursal_id=?');
   // Solo pendientes cuya venta todavía cabe en la ventana: uno de hace días ya no puede resolverse nunca.
-  const pendientes = sqlite.prepare(`SELECT c.ven_id FROM sicar_ventas_costos c
-    WHERE c.sucursal_id=@sucursalId AND c.art_id=@artId AND c.motivo IS NOT NULL
-      AND (EXISTS (SELECT 1 FROM sicar_ventas v WHERE v.sucursal_id=c.sucursal_id AND v.ven_id=c.ven_id
-          AND v.fecha_local >= @limite)
-        OR EXISTS (SELECT 1 FROM sicar_ventas_mostrador m WHERE m.sucursal_id=c.sucursal_id AND m.ven_id=c.ven_id
-          AND m.fecha_local >= @limite))`);
+  // CROSS JOIN fija ventas recientes como bucle exterior: nunca empieza por todos los pendientes del artículo.
+  const pendientes = sqlite.prepare(`SELECT c.ven_id
+    FROM sicar_ventas v INDEXED BY sicar_ventas_fecha_costos CROSS JOIN sicar_ventas_costos c
+    WHERE v.sucursal_id=@sucursalId AND v.fecha_local >= @limite
+      AND c.sucursal_id=v.sucursal_id AND c.ven_id=v.ven_id AND c.art_id=@artId AND c.motivo IS NOT NULL
+    UNION
+    SELECT c.ven_id
+    FROM sicar_ventas_mostrador m INDEXED BY sicar_mostrador_fecha_costos CROSS JOIN sicar_ventas_costos c
+    WHERE m.sucursal_id=@sucursalId AND m.fecha_local >= @limite
+      AND c.sucursal_id=m.sucursal_id AND c.ven_id=m.ven_id AND c.art_id=@artId AND c.motivo IS NOT NULL`);
   const guardar = sqlite.prepare(`INSERT INTO sicar_ventas_costos
     (sucursal_id, ven_id, art_id, costo_unitario_centavos, fuente, criterio, costo_capturado_en, congelado_en, motivo)
     VALUES (@sucursalId, @venId, @art_id, @costo_unitario_centavos, @fuente, @criterio, @costo_capturado_en, @congelado_en, @motivo)
@@ -163,7 +171,7 @@ function crearRepositorioCostosVentas(sqlite) {
   function reintentarArticulos({ sucursalId, artIds, ahora }) {
     for (const artId of new Set(artIds)) {
       const limite = limiteReintento(ahora, costoActual.get(sucursalId, artId)?.capturado_en);
-      // Usa el índice parcial de pendientes; un artículo ausente del detalle queda intacto.
+      // Busca cada pendiente por identidad desde el rango de fechas; un artículo ausente del detalle queda intacto.
       for (const { ven_id: venId } of pendientes.all({ sucursalId, artId, limite })) {
         evaluarArticulos({ sucursalId, venId, ahora, artId });
       }

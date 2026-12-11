@@ -153,6 +153,17 @@ function BotonDetalle({ abierto, onClick }) {
   );
 }
 
+function ResumenPagos({ pagos }) {
+  return (
+    <div className="min-w-0 text-xs space-y-1 break-words">
+      {pagos.formas.filter(f => f.id === '1' || f.id === '6').map(f => (
+        <Renglon key={f.id} nombre={f.nombre} valor={`${f.texto}${f.porcentaje ? ` · ${f.porcentaje}` : ''}`} />
+      ))}
+      <p className="text-slate-500">{pagos.texto}</p>
+    </div>
+  );
+}
+
 function RenglonTabla({ p, abierto, onAlternar, leyenda, esTotal }) {
   return (
     <>
@@ -171,10 +182,11 @@ function RenglonTabla({ p, abierto, onAlternar, leyenda, esTotal }) {
           <div className="break-words">{p.margen}</div>
           <div className="text-slate-500 break-words">{p.cobertura}</div>
         </td>
+        <td className={celdaCls}><ResumenPagos pagos={p.pagos} /></td>
       </tr>
       {abierto && (
         <tr className="border-b border-slate-100 bg-slate-50/60">
-          <td colSpan={7} className="px-4 py-3"><Detalle p={p} leyenda={leyenda} /></td>
+          <td colSpan={8} className="px-4 py-3"><Detalle p={p} leyenda={leyenda} /></td>
         </tr>
       )}
     </>
@@ -197,6 +209,8 @@ function Tarjeta({ p, abierto, onAlternar, leyenda, esTotal }) {
         <div><div className="text-[11px] text-slate-500">{ROTULO_UTILIDAD}</div><Utilidad u={p.utilidad} /></div>
       </div>
       <div className="text-xs text-slate-600 break-words">Margen: {p.margen} · {p.cobertura}</div>
+      <div className="text-[11px] text-slate-500">Efectivo / Tarjeta (cortes SICAR)</div>
+      <ResumenPagos pagos={p.pagos} />
       <BotonDetalle abierto={abierto} onClick={onAlternar} />
       {abierto && <Detalle p={p} leyenda={leyenda} />}
     </div>
@@ -238,6 +252,7 @@ export default function VentasTiendas({ resumen }) {
                 <th className={encabezadoCls}>% de descuento</th>
                 <th className={encabezadoCls}>{ROTULO_UTILIDAD}</th>
                 <th className={encabezadoCls}>Margen y cobertura</th>
+                <th className={encabezadoCls}>Efectivo / Tarjeta (cortes SICAR)</th>
               </tr>
             </thead>
             <tbody>

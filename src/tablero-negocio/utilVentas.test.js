@@ -1,11 +1,83 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { setImmediate } from "node:timers";
 import {
   presentarVenta, presentarTotalVentas, presentarComparacion, filasCSVVentas, prepararSerieVentas, crearControlCargaVentas,
   combinarRespuestas, textoPeriodo, ENCABEZADOS_CSV_VENTAS,
 } from "./utilVentas.js";
 import { descargarCSV } from "../reportes/exportarCSV.js";
+import * as ventas from "./utilVentas.js";
+
+test('auditoria: mostrador ausente no es cero en pantalla ni CSV', () => {
+  const t = tienda({ venta_centavos: '10000', cliente_centavos: '10000', mostrador_centavos: '0', avisos: ['sin_mostrador'] });
+  assert.equal(presentarVenta(t).detalle.mostrador, 'Sin datos');
+  assert.equal(presentarVenta(t).venta.texto, '$100.00');
+  const csv = filasCSVVentas(resumen({ tiendas: [t] }));
+  assert.equal(csv.filas[0][csv.encabezados.indexOf('Venta de mostrador')], '');
+  assert.match(csv.filas[0][csv.encabezados.indexOf('Avisos')], /no llegan ventas de mostrador/);
+});
+
+test('auditoria: utilidad total sin datos conserva ausencia en pantalla y CSV', () => {
+  const r = resumen({ tiendas: [SIN_DATOS], total: { ...resumen().total, venta_centavos: null, subtotal_centavos: null,
+    utilidad: { ...SIN_DATOS.utilidad, estado: 'sin_datos' } } });
+  assert.equal(presentarTotalVentas(r).utilidad.texto, 'Sin datos de ventas');
+  const csv = filasCSVVentas(r);
+  assert.equal(csv.filas[1][csv.encabezados.indexOf('Estado de utilidad')], 'Sin datos de ventas');
+  assert.equal(csv.filas[1][csv.encabezados.indexOf('Vendido con costo')], '');
+});
+
+test('auditoria: sin historia describe la carga disponible en pantalla y CSV', () => {
+  const texto = 'No hay historia cargada suficiente para comparar';
+  assert.equal(presentarComparacion(vacia('sin_historia'), 'centavos').texto, texto);
+  const csv = filasCSVVentas(resumen({ tiendas: [SIN_COSTOS] }));
+  assert.equal(csv.filas[0][csv.encabezados.indexOf('Estado vs mes anterior')], texto);
+});
+
+test('auditoria: denegacion de turno viejo gana y borra cifras y CSV', () => {
+  const c = crearControlCargaVentas();
+  const a = c.iniciar('2026-11');
+  const b = c.iniciar('2026-12');
+  c.aceptar(b, { resumen: resumen(), serie: {} });
+  assert.equal(c.aceptar(a, { denegado: true }), 'denegado');
+  assert.equal(c.estado().resumen, null);
+  assert.equal(c.estado().serie, null);
+  assert.deepEqual(filasCSVVentas(c.estado().resumen).filas, []);
+  assert.equal(c.aceptar(b, { resumen: resumen(), serie: {} }), 'descartado');
+});
+
+test('auditoria: denegacion avisa al padre sin esperar la otra peticion', async () => {
+  const fuente = readFileSync(new URL('./VentasUtilidad.jsx', import.meta.url), 'utf8');
+  assert.match(fuente, /await recibirCargaVentas\(/);
+  assert.doesNotMatch(fuente, /Promise\.all/);
+  for (const negarResumen of [true, false]) {
+    const c = crearControlCargaVentas();
+    const turno = c.iniciar('2026-12');
+    let resolver, avisos = 0, vista;
+    const pendiente = new Promise(resolve => { resolver = resolve; });
+    const denegada = Promise.resolve({ denegado: true });
+    const carga = ventas.recibirCargaVentas({ control: c, turno,
+      resumen: negarResumen ? denegada : pendiente, serie: negarResumen ? pendiente : denegada,
+      onCambio: v => { vista = v; }, onDenegado: () => { avisos++; } });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(avisos, 1);
+    assert.equal(vista.denegado, true);
+    assert.equal(vista.resumen, null);
+    resolver({ datos: resumen() });
+    await carga;
+    assert.equal(avisos, 1);
+    assert.equal(c.estado().serie, null);
+  }
+});
+
+test('auditoria: efectivo y tarjeta aparecen en tabla y tarjeta sin abrir detalle', () => {
+  const fuente = readFileSync(new URL('./VentasTiendas.jsx', import.meta.url), 'utf8');
+  for (const nombre of ['RenglonTabla', 'Tarjeta']) {
+    const cuerpo = fuente.split(`function ${nombre}(`)[1].split('\nfunction ')[0];
+    assert.match(cuerpo, /<ResumenPagos pagos=\{p\.pagos\} \/>/);
+  }
+  assert.match(fuente, /Efectivo \/ Tarjeta/);
+});
 
 /** Comparación como la devuelve GET /api/tablero-negocio/ventas (backend/tableroVentas.js). */
 const comp = (estado, referencia, cambio, porcentaje, sufijo = "_centavos") => ({
@@ -127,7 +199,7 @@ test("presentacion conserva desconocidos", () => {
 
   const c = presentarVenta(SIN_COSTOS);
   assert.match(c.utilidad.texto, /sin costos/i);
-  assert.match(c.comparaciones.venta.anterior.texto, /sin historia/i);
+  assert.match(c.comparaciones.venta.anterior.texto, /historia cargada suficiente/i);
   assert.equal(c.comparaciones.venta.anterior.flecha, null);
   assert.match(c.comparaciones.venta.anual.texto, /antes \$0/);
   assert.match(c.comparaciones.venta.anual.texto, /\+\$250\.00/);
@@ -160,7 +232,7 @@ test("estados de utilidad y de pagos tienen texto claro", () => {
   assert.equal(total.venta.texto, "$500.00");
   assert.match(total.venta.detalle, /Yajalón/);
   assert.match(total.numero.texto, /pendiente/i);
-  assert.match(total.comparaciones.venta.anterior.texto, /sin historia/i);
+  assert.match(total.comparaciones.venta.anterior.texto, /historia cargada suficiente/i);
   assert.equal(total.utilidad.parcial, true);
   assert.doesNotMatch(todoElTexto(total.numero), /\$0\.00/);
   assert.equal(presentarTotalVentas({ ...resumen(), total: null }), null);

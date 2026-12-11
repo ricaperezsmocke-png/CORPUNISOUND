@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const Database = require('better-sqlite3');
 const { crearRepositorioSicar } = require('./sicarRepositorio');
 const { evaluarVentasExistentes } = require('./sicarVentasCostos');
+const { crearRepositorioCostosVentas, migrarCostosVentas } = require('./sicarVentasCostos');
 
 // Plan 2026-12-10, tarea 4: al arrancar solo se evalúan llaves ausentes de ventas de los últimos 3 días locales.
 const CAPTURA = '2026-12-10T18:00:00.000Z';
@@ -34,6 +35,44 @@ const fila = (sqlite, venId, artId = '7') => sqlite.prepare(
   'SELECT * FROM sicar_ventas_costos WHERE sucursal_id=1 AND ven_id=? AND art_id=?').get(venId, artId);
 // Base "anterior a la tabla": las ventas ya estaban, pero nadie les había congelado costo.
 const comoBaseAnterior = sqlite => sqlite.exec('DELETE FROM sicar_ventas_costos');
+
+test('auditoria: reintento busca fechas recientes antes de pendientes historicos', t => {
+  const { sqlite, repo } = prepararDB(t);
+  aplicar(repo, lote('1', { ventas: [venta('90', '2026-12-10T12:00:00')],
+    mostrador: [mostrador('91', '2026-12-10T12:00:00')] }));
+  sqlite.exec(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<2000)
+    INSERT INTO sicar_ventas(sucursal_id, ven_id, cli_id, fecha_local, estado, total_centavos, revision, hash)
+    SELECT 1, 'vieja-'||x, '99', '2025-01-01T12:00:00', 'vigente', 100, '1', 'h' FROM n;
+    INSERT INTO sicar_ventas_costos(sucursal_id, ven_id, art_id, motivo)
+    SELECT sucursal_id, ven_id, '7', 'sin_costo_agente' FROM sicar_ventas WHERE ven_id LIKE 'vieja-%';
+    INSERT INTO sicar_ventas_mostrador(sucursal_id, ven_id, fecha_local, estado, total_centavos, actualizado_en)
+    SELECT sucursal_id, 'm-'||ven_id, fecha_local, estado, total_centavos, 'x' FROM sicar_ventas WHERE ven_id LIKE 'vieja-%';
+    INSERT INTO sicar_ventas_costos(sucursal_id, ven_id, art_id, motivo)
+    SELECT sucursal_id, ven_id, '7', 'sin_costo_agente' FROM sicar_ventas_mostrador WHERE ven_id LIKE 'm-%';`);
+  // Base existente anterior a estos índices: migrar dos veces no altera sus filas.
+  sqlite.exec('DROP INDEX IF EXISTS sicar_ventas_fecha_costos; DROP INDEX IF EXISTS sicar_mostrador_fecha_costos');
+  const anteriores = filas(sqlite);
+  migrarCostosVentas(sqlite);
+  migrarCostosVentas(sqlite);
+  assert.deepEqual(filas(sqlite), anteriores);
+  const planes = [];
+  const observado = { prepare(sql) {
+    const stmt = sqlite.prepare(sql);
+    if (!sql.includes('@limite')) return stmt;
+    return { all(params) {
+      planes.push(...sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(params).map(p => p.detail));
+      return stmt.all(params);
+    } };
+  } };
+  crearRepositorioCostosVentas(observado).reintentarArticulos({ sucursalId: 1, artIds: ['7'], ahora: AHORA });
+  t.diagnostic(planes.join('\n'));
+  assert.equal(planes.filter(p => /SEARCH [vm] USING .*fecha_local>\?/.test(p)).length, 2);
+  assert.ok(planes.findIndex(p => /SEARCH [vm] /.test(p)) < planes.findIndex(p => /SEARCH c /.test(p)));
+  const antes = filas(sqlite);
+  migrarCostosVentas(sqlite);
+  migrarCostosVentas(sqlite);
+  assert.deepEqual(filas(sqlite), antes, 'migracion idempotente conserva pendientes');
+});
 
 function sembrarHistoria(repo) {
   aplicar(repo, lote('1', { existencias: [existencia('7'), existencia('8')],

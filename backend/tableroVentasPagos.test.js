@@ -25,6 +25,21 @@ function prepararDB(t) {
   return { sqlite, repo, enviar };
 }
 const pesos = c => (Number(c) / 100).toFixed(2);
+
+test('auditoria: reparto determinista de centesimas suma cien incluso con signos', t => {
+  const { sqlite, enviar } = prepararDB(t);
+  for (const [i, importes, esperado] of [
+    [1, { 1: 100, 2: 100, 6: 100 }, ['33.34', '33.33', '33.33']],
+    [2, { 1: -100, 2: 200, 6: 200 }, ['-33.33', '66.67', '66.66']],
+  ]) {
+    enviar(1, { cortes: [corte('1', '2026-11-02T20:00:00', importes)] });
+    const r = consultarPagosTienda(sqlite, NOV);
+    assert.deepEqual(r.formas.map(f => f.porcentaje), esperado, `caso ${i}`);
+    assert.deepEqual(r.formas.map(f => f.calculado_centavos), Object.values(importes).map(String));
+    const total = consultarVentasMes(sqlite, { mes: '2026-11', ahora: new Date('2026-12-10T18:00:00Z'), sucursales: SUCURSALES });
+    assert.deepEqual(total.total.pagos.formas, r.formas);
+  }
+});
 // pagos: { tpa_id: calculado_centavos }; lo contado y el retiro se ponen distintos a propósito.
 const corte = (cor_id, fecha_local, pagos) => ({ cor_id, caj_id: '1', fecha_local, usu_id: null,
   contado: '999.99', calculado: pesos(Object.values(pagos).reduce((a, b) => a + b, 0)), diferencia: '0.00', retiro: '555.55',

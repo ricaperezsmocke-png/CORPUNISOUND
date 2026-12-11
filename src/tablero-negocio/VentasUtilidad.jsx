@@ -5,7 +5,7 @@ import { mensajeDeFallo, mensajeSinConexion } from "../cargaSegura";
 import { descargarCSV } from "../reportes/exportarCSV";
 import { hoyLocal } from "../fechas";
 import { fechaHora } from "./utilInventario";
-import { combinarRespuestas, crearControlCargaVentas, filasCSVVentas, nombreMes, textoPeriodo } from "./utilVentas";
+import { recibirCargaVentas, crearControlCargaVentas, filasCSVVentas, nombreMes, textoPeriodo } from "./utilVentas";
 import VentasTiendas from "./VentasTiendas.jsx";
 import SerieVentas from "./SerieVentas.jsx";
 
@@ -60,14 +60,11 @@ export default function VentasUtilidad({ onDenegado }) {
     const turno = c.iniciar(m);
     if (turno === null) return;
     setVista(c.estado());
-    const [resumen, serie] = await Promise.all([
-      pedir(`/tablero-negocio/ventas?mes=${m}`, "las ventas del mes"),
-      pedir(`/tablero-negocio/ventas/serie?desde=${moverMes(m, -(MESES_GRAFICA - 1))}&hasta=${m}`, "la gráfica de ventas"),
-    ]);
-    const resultado = c.aceptar(turno, combinarRespuestas(resumen, serie));
-    if (resultado === "descartado") return;
-    setVista(c.estado());
-    if (resultado === "denegado") avisarDenegado.current?.();
+    await recibirCargaVentas({ control: c, turno,
+      resumen: pedir(`/tablero-negocio/ventas?mes=${m}`, "las ventas del mes"),
+      serie: pedir(`/tablero-negocio/ventas/serie?desde=${moverMes(m, -(MESES_GRAFICA - 1))}&hasta=${m}`, "la gráfica de ventas"),
+      onCambio: setVista, onDenegado: () => avisarDenegado.current?.(),
+    });
   }, []);
 
   useEffect(() => { cargar(mes); }, [cargar, mes]);

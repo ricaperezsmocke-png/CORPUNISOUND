@@ -64,6 +64,34 @@ function prepararDB(t) {
 const mesDe = (sqlite, mes, ahora = DIC_10) => consultarVentasMes(sqlite, { mes, ahora, sucursales: SUCURSALES });
 const tiendaDe = (resumen, id) => resumen.tiendas.find(t => t.sucursal_id === id);
 
+test('auditoria: EXPLAIN de observado primera y consultas mensuales en memoria', t => {
+  const { sqlite, s } = prepararDB(t);
+  s.venta(1, { cli: '7', detalles: [{ art: '7', importe: 10000 }] });
+  s.venta(1, { detalles: [{ art: '7', importe: 10000 }] });
+  sqlite.exec(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<2000)
+    INSERT INTO sicar_ventas(sucursal_id, ven_id, cli_id, fecha_local, estado, total_centavos, revision, hash)
+    SELECT 1, 'vieja-'||x, '7', '2025-01-01T12:00:00', 'vigente', 100, '1', 'h' FROM n;
+    INSERT INTO sicar_ventas_mostrador(sucursal_id, ven_id, fecha_local, estado, total_centavos, actualizado_en)
+    SELECT sucursal_id, 'm-'||ven_id, fecha_local, estado, total_centavos, 'x' FROM sicar_ventas WHERE ven_id LIKE 'vieja-%';
+    INSERT INTO sicar_cortes(sucursal_id, cor_id, caj_id, fecha_local, contado_centavos, calculado_centavos,
+      diferencia_centavos, retiro_centavos, actualizado_en)
+    SELECT sucursal_id, ven_id, '1', fecha_local, 100, 100, 0, 0, 'x' FROM sicar_ventas;
+    INSERT INTO sicar_cortes_pagos(sucursal_id, cor_id, tpa_id, contado_centavos, calculado_centavos, diferencia_centavos, retiro_centavos)
+    SELECT sucursal_id, cor_id, '1', 100, 100, 0, 0 FROM sicar_cortes;`);
+  const planes = new Map();
+  const observado = { prepare(sql) {
+    const stmt = sqlite.prepare(sql);
+    return Object.fromEntries(['get', 'all'].map(metodo => [metodo, (...args) => {
+      if (!planes.has(sql)) planes.set(sql, sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args).map(p => p.detail));
+      return stmt[metodo](...args);
+    }]));
+  } };
+  mesDe(observado, '2026-11');
+  for (const [sql, plan] of planes) t.diagnostic(`${sql.trim().split('\n')[0]}\n${plan.join('\n')}`);
+  assert.ok([...planes.keys()].some(sql => sql.includes('AS primera')));
+  assert.ok([...planes.keys()].some(sql => sql.includes('AS hay')));
+});
+
 test('ventas iguales a Objetivos: internas, canceladas y excluidas no cuentan', t => {
   const { sqlite, s } = prepararDB(t);
   s.venta(1, { cli: '7', centavos: 10000 });
@@ -240,6 +268,29 @@ test('serie de doce meses con huecos y ceros observados', t => {
 // ── Tarea 6: utilidad, margen, cobertura y descuentos ─────────────────────────────────────────────────────────
 const NOV = { sucursal_id: 1, desde: '2026-11-01', hasta: '2026-12-01' };
 const utilidadDe = (sqlite, rango = NOV) => consultarUtilidadTienda(sqlite, rango);
+
+test('auditoria: total sin ninguna venta cargada propaga sin datos', t => {
+  const { sqlite, s } = prepararDB(t);
+  s.tienda(1);
+  s.tienda(2);
+  const r = mesDe(sqlite, '2026-11');
+  assert.equal(r.total.utilidad.estado, 'sin_datos');
+  assert.equal(r.total.utilidad.utilidad_centavos, null);
+});
+
+test('auditoria: cabeceras sin detalle bajo la tolerancia impiden utilidad completa', t => {
+  const { sqlite, s } = prepararDB(t);
+  const v = s.venta(1, { cli: '7', detalles: [{ art: '7', importe: 10000 }] });
+  s.costo(1, v, '7', '6000');
+  for (const cli of ['7', null]) for (const centavos of [0, 1, 100]) s.venta(1, { cli, centavos });
+  const u = utilidadDe(sqlite);
+  assert.equal(u.estado, 'incompleta');
+  assert.equal(u.utilidad_centavos, '4000');
+  assert.deepEqual(u.diferencias, []);
+  assert.deepEqual(u.motivos.find(m => m.motivo === 'sin_detalle'),
+    { motivo: 'sin_detalle', renglones: 0, ventas: 6, vendido_centavos: '202' });
+  assert.equal(mesDe(sqlite, '2026-11').total.utilidad.estado, 'incompleta');
+});
 
 test('utilidad incompleta no resta descuento dos veces', t => {
   const { sqlite, s } = prepararDB(t);

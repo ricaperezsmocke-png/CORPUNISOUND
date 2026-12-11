@@ -155,11 +155,13 @@ const SQL_RENGLONES = `
   WHERE v.sucursal_id=@suc AND v.estado='vigente' AND v.fecha_local >= @desde AND v.fecha_local < @hasta`;
 const SQL_CABECERAS = `
   SELECT v.ven_id, 'cliente' AS origen, v.total_centavos AS total, v.cuadra,
+    NOT EXISTS (SELECT 1 FROM sicar_detalles d WHERE d.sucursal_id=v.sucursal_id AND d.ven_id=v.ven_id) AS sin_detalle,
     (SELECT COALESCE(SUM(d.importe_centavos), 0) FROM sicar_detalles d WHERE d.sucursal_id=v.sucursal_id AND d.ven_id=v.ven_id) AS detalles
   FROM sicar_ventas v
   WHERE v.sucursal_id=@suc AND v.estado='vigente' AND v.fecha_local >= @desde AND v.fecha_local < @hasta AND ${NO_INTERNA('v')}
   UNION ALL
   SELECT v.ven_id, 'mostrador', v.total_centavos, NULL,
+    NOT EXISTS (SELECT 1 FROM sicar_detalles_mostrador d WHERE d.sucursal_id=v.sucursal_id AND d.ven_id=v.ven_id),
     (SELECT COALESCE(SUM(d.importe_centavos), 0) FROM sicar_detalles_mostrador d WHERE d.sucursal_id=v.sucursal_id AND d.ven_id=v.ven_id)
   FROM sicar_ventas_mostrador v
   WHERE v.sucursal_id=@suc AND v.estado='vigente' AND v.fecha_local >= @desde AND v.fecha_local < @hasta
@@ -221,13 +223,17 @@ function acumularUtilidad(sqlite, { sucursal_id, desde, hasta }) {
     a.renglones_sin++;
   }
   const cabeceras = sqlite.prepare(SQL_CABECERAS).all(params);
+  const sinDetalle = cabeceras.filter(c => c.sin_detalle);
+  if (sinDetalle.length) motivos.set('sin_detalle', {
+    motivo: 'sin_detalle', renglones: 0, ventas: sinDetalle.length, vendido: sumar(sinDetalle.map(c => BigInt(c.total))),
+  });
   a.ventaOficial = sumar(cabeceras.map(c => BigInt(c.total)));
   const diferencias = cabeceras.map(c => ({ c, diferencia: BigInt(c.total) - BigInt(c.detalles) }))
     .filter(({ diferencia }) => (diferencia < 0n ? -diferencia : diferencia) > TOLERANCIA_DIFERENCIA)
     .map(({ c, diferencia }) => ({ ven_id: c.ven_id, origen: c.origen, total_centavos: String(c.total), detalles_centavos: String(c.detalles),
       diferencia_centavos: texto(diferencia), cuadra: c.cuadra === null ? null : c.cuadra === 1 }));
   a.estado = estadoUtilidad({ conCosto: a.renglones_con > 0, sinCosto: a.renglones_sin > 0, hayVentas: cabeceras.length > 0,
-    hayDiferencias: diferencias.length > 0 });
+    hayDiferencias: diferencias.length > 0 || sinDetalle.length > 0 });
   return { a, motivos: [...motivos.values()].sort((x, y) => (x.motivo < y.motivo ? -1 : 1)), diferencias };
 }
 
@@ -235,7 +241,8 @@ function consultarUtilidadTienda(sqlite, rango) {
   return consultarUtilidadDe(acumularUtilidad(sqlite, rango));
 }
 function consultarUtilidadDe({ a, motivos, diferencias }) {
-  return { ...salidaUtilidad(a), motivos: motivos.map(m => ({ motivo: m.motivo, renglones: m.renglones, vendido_centavos: texto(m.vendido) })),
+  return { ...salidaUtilidad(a), motivos: motivos.map(m => ({ motivo: m.motivo, renglones: m.renglones,
+    ...(m.ventas === undefined ? {} : { ventas: m.ventas }), vendido_centavos: texto(m.vendido) })),
     diferencias, ...pesoDescuento(a.descuento, a.importe) };
 }
 
@@ -248,6 +255,7 @@ function totalUtilidad(acumulados, tiendasSinDatos) {
   // Si no es completa, nunca se presenta como tal: con algo de costo es "incompleta"; sin costo, "sin_costos" o "sin_detalle".
   t.estado = completa ? 'completa' : estadoUtilidad({ conCosto: t.renglones_con > 0, sinCosto: t.renglones_sin > 0,
     hayVentas: estados.some(e => e !== 'sin_ventas'), hayDiferencias: true });
+  if (tiendasSinDatos === acumulados.length) t.estado = 'sin_datos';
   return { ...salidaUtilidad(t), ...pesoDescuento(t.descuento, t.importe) };
 }
 
@@ -261,7 +269,23 @@ const SQL_PAGOS = `SELECT p.tpa_id, SUM(p.calculado_centavos) AS calculado FROM 
   GROUP BY p.tpa_id ORDER BY CAST(p.tpa_id AS INTEGER), p.tpa_id`;
 
 function salidaPagos(formas, total) {
-  return formas.map(([tpa_id, calculado]) => ({ tpa_id, calculado_centavos: texto(calculado), porcentaje: porcentajeTexto(calculado, total) }));
+  if (total === null || total <= 0n) {
+    return formas.map(([tpa_id, calculado]) => ({ tpa_id, calculado_centavos: texto(calculado), porcentaje: null }));
+  }
+  // Restos mayores; empates por el orden estable de tpa_id. Piso matemático también para cobros negativos.
+  const partes = formas.map(([tpa_id, calculado], orden) => {
+    const numerador = calculado * 10000n;
+    const base = numerador / total - (numerador % total < 0n ? 1n : 0n);
+    return { tpa_id, calculado, orden, base, resto: numerador - base * total };
+  });
+  let faltan = 10000n - sumar(partes.map(p => p.base));
+  const prioridad = [...partes].sort((a, b) => a.resto === b.resto ? a.orden - b.orden : a.resto > b.resto ? -1 : 1);
+  for (const p of prioridad) {
+    if (faltan === 0n) break;
+    p.base++;
+    faltan--;
+  }
+  return partes.map(p => ({ tpa_id: p.tpa_id, calculado_centavos: texto(p.calculado), porcentaje: puntosTexto(p.base) }));
 }
 
 function acumularPagos(sqlite, { sucursal_id, desde, hasta }) {
