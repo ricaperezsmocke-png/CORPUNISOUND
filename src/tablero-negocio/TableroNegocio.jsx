@@ -7,9 +7,11 @@ import { haceDiasLocal, hoyLocal } from "../fechas";
 import { caducarResumen, fechaHora, filasCSVInventario, INTERVALO_REFRESCO_MS } from "./utilInventario";
 import InventarioTiendas from "./InventarioTiendas.jsx";
 import HistorialInventario from "./HistorialInventario.jsx";
+import VentasUtilidad from "./VentasUtilidad.jsx";
 
 /**
- * Tablero del Negocio: inventario a costo con IVA de cada tienda física y CEDIS (plan 2026-12-04, tarea 8).
+ * Tablero del Negocio: ventas y utilidad por tienda (plan 2026-12-10, tarea 9) e inventario a costo con IVA de cada
+ * tienda física y CEDIS (plan 2026-12-04, tarea 8).
  * Solo Victor y el contador: el servidor exige ver_tablero_negocio y alcance global; aquí solo se pinta.
  * Un 403 borra lo que hubiera en pantalla: no se quedan costos a la vista de quien ya no tiene permiso.
  */
@@ -67,11 +69,14 @@ export default function TableroNegocio() {
     return () => { montado.current = false; };
   }, []);
 
-  const negar = () => {
+  // Sin permiso en cualquier sección: se cierra TODO el tablero y se invalidan las consultas que sigan en camino.
+  const negar = useCallback(() => {
+    turnoResumen.current++;
+    turnoHistorial.current++;
     setDenegado(true);
     setResumen(null);
     setHistorial(null);
-  };
+  }, []);
 
   const cargarResumen = useCallback(async () => {
     const turno = ++turnoResumen.current;
@@ -82,7 +87,7 @@ export default function TableroNegocio() {
     else if (r.error) { setErrorResumen(r.error); setResumen(null); }
     else { setErrorResumen(null); setResumen(r.datos); }
     setCargando(false);
-  }, []);
+  }, [negar]);
 
   const cargarHistorial = useCallback(async (n) => {
     const turno = ++turnoHistorial.current;
@@ -96,7 +101,7 @@ export default function TableroNegocio() {
     else if (r.error) { setErrorHistorial(r.error); setHistorial(null); }
     else { setErrorHistorial(null); setHistorial(r.datos); }
     setCargandoHistorial(false);
-  }, []);
+  }, [negar]);
 
   useEffect(() => { cargarResumen(); }, [cargarResumen]);
   // Pantalla abierta horas: vuelve a consultar cada 10 minutos y al regresar a la pestaña; el reloj corre cada minuto.
@@ -137,6 +142,8 @@ export default function TableroNegocio() {
 
   return (
     <div className="w-full min-w-0 p-3 sm:p-4 space-y-4 text-slate-800 text-sm">
+      <VentasUtilidad onDenegado={negar} />
+
       <section className={seccionCls} aria-labelledby="titulo-inventario">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="min-w-0">
@@ -186,7 +193,7 @@ export default function TableroNegocio() {
         {!cargandoHistorial && historial && <HistorialInventario historial={historial} />}
       </section>
 
-      <p className="text-xs text-slate-400 text-center">Utilidad y gastos: siguiente fase.</p>
+      <p className="text-xs text-slate-400 text-center">Gastos: siguiente fase.</p>
     </div>
   );
 }
