@@ -354,3 +354,33 @@ test("el código no convierte nulos en cero", () => {
   assert.doesNotMatch(fuente, /\?\?\s*0(?![.\d])/);
   assert.doesNotMatch(fuente, /Number\(null\)/);
 });
+
+test("descuento: subir es flecha roja, bajar es verde, cero sin flecha; texto en puntos y csv", () => {
+  const desc = (estado, referencia, cambio) => ({ desde: "2026-11-01", hasta: "2026-11-11", estado, referencia_porcentaje: referencia,
+    cambio_puntos: cambio });
+  const t = tienda({ comparaciones_descuento: { anterior: desc("comparable", "2.50", "1.50"), anual: desc("comparable", "3.00", "-0.75") } });
+  const p = presentarVenta(t);
+  assert.deepEqual([p.comparaciones.descuento.anterior.flecha, p.comparaciones.descuento.anterior.color], ["sube", "roja"]);
+  assert.match(p.comparaciones.descuento.anterior.texto, /^\+1\.50 pts/);
+  assert.deepEqual([p.comparaciones.descuento.anual.flecha, p.comparaciones.descuento.anual.color], ["baja", "verde"]);
+  assert.match(p.comparaciones.descuento.anual.texto, /^-0\.75 pts/);
+  const cero = presentarComparacion(desc("comparable", "2.00", "0.00"), "puntos");
+  assert.deepEqual([cero.flecha, cero.color], [null, null]);
+  assert.match(cero.texto, /0\.00 pts/);
+  const sinRef = presentarComparacion(desc("sin_referencia", null, null), "puntos");
+  assert.deepEqual([sinRef.flecha, sinRef.texto], [null, "Sin referencia para comparar"]);
+  assert.equal(presentarVenta(tienda()).comparaciones.descuento.anterior.texto, "Sin dato");
+
+  const { encabezados, filas } = filasCSVVentas(resumen({ tiendas: [t, SIN_DATOS] }));
+  const col = (n) => {
+    const i = encabezados.indexOf(n);
+    assert.ok(i >= 0, `falta columna ${n}`);
+    return i;
+  };
+  for (const f of filas) assert.equal(f.length, encabezados.length);
+  assert.deepEqual([filas[0][col("% de descuento mes anterior")], filas[0][col("Cambio en puntos de descuento vs mes anterior")],
+    filas[0][col("Estado descuento vs mes anterior")]], ["2.50", "1.50", "Comparable"]);
+  assert.deepEqual([filas[0][col("% de descuento año anterior")], filas[0][col("Cambio en puntos de descuento vs año anterior")],
+    filas[0][col("Estado descuento vs año anterior")]], ["3.00", "-0.75", "Comparable"]);
+  assert.equal(filas[1][col("Cambio en puntos de descuento vs mes anterior")], "");
+});

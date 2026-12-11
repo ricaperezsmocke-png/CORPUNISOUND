@@ -358,3 +358,37 @@ test('peso del descuento', t => {
   const r = mesDe(sqlite, '2026-11');
   assert.deepEqual([tiendaDe(r, 1).utilidad.descuento_centavos, r.total.utilidad.descuento_porcentaje], ['400', '2.00']);
 });
+
+test('el peso del descuento se compara en puntos con los mismos periodos', t => {
+  const { sqlite, s } = prepararDB(t);
+  s.venta(1, { cli: '7', fecha: '2026-09-15T12:00:00', estado: 'cancelada', centavos: 500 });
+  s.venta(1, { cli: '7', fecha: '2026-10-15T12:00:00', centavos: 1000, detalles: [{ art: '7', importe: 1000 }] });
+  s.venta(1, { cli: '7', fecha: '2026-11-05T12:00:00', centavos: 9750, detalles: [{ art: '7', importe: 9750, descuento: 250 }] });
+  s.venta(1, { cli: '7', fecha: '2026-11-20T12:00:00', centavos: 10000, detalles: [{ art: '7', importe: 10000, descuento: 9000 }] });
+  s.venta(1, { cli: '7', fecha: '2026-12-03T12:00:00', centavos: 9600, detalles: [{ art: '7', importe: 9600, descuento: 400 }] });
+  const r = mesDe(sqlite, '2026-12');
+  const oco = tiendaDe(r, 1);
+  assert.equal(oco.utilidad.descuento_porcentaje, '4.00');
+  assert.deepEqual(oco.comparaciones_descuento.anterior, { desde: '2026-11-01', hasta: '2026-11-11', estado: 'comparable',
+    referencia_porcentaje: '2.50', cambio_puntos: '1.50' });
+  assert.deepEqual(oco.comparaciones_descuento.anual, { desde: '2025-12-01', hasta: '2025-12-11', estado: 'sin_historia',
+    referencia_porcentaje: null, cambio_puntos: null });
+  assert.deepEqual(r.total.comparaciones_descuento.anterior, oco.comparaciones_descuento.anterior);
+  // Mes cerrado: noviembre completo (9250 / 29000 = 31.90 %) contra octubre sin descuento.
+  const nov = tiendaDe(mesDe(sqlite, '2026-11'), 1);
+  assert.deepEqual([nov.comparaciones_descuento.anterior.estado, nov.comparaciones_descuento.anterior.referencia_porcentaje,
+    nov.comparaciones_descuento.anterior.cambio_puntos], ['comparable', '0.00', '31.90']);
+  // Referencia con historia pero sin ventas: sin_referencia y sin cambio. Tienda sin datos: sin_datos.
+  s.venta(2, { cli: '7', fecha: '2026-10-20T12:00:00', estado: 'cancelada', centavos: 500 });
+  s.venta(2, { cli: '7', fecha: '2026-12-02T12:00:00', centavos: 5000, detalles: [{ art: '7', importe: 5000 }] });
+  s.tienda(7);
+  const dic = mesDe(sqlite, '2026-12');
+  assert.deepEqual(tiendaDe(dic, 2).comparaciones_descuento.anterior, { desde: '2026-11-01', hasta: '2026-11-11',
+    estado: 'sin_referencia', referencia_porcentaje: null, cambio_puntos: null });
+  assert.equal(tiendaDe(dic, 7).comparaciones_descuento.anterior.estado, 'sin_datos');
+  assert.equal(dic.total.comparaciones_descuento.anterior.estado, 'sin_datos');
+  // Total sobre sumas (sin la tienda vacía): dic 400/(15000) = 2.67 %, nov 250/10000 = 2.50 % → 0.17 puntos.
+  sqlite.exec('DELETE FROM sicar_tiendas WHERE sucursal_id = 7');
+  assert.deepEqual(mesDe(sqlite, '2026-12').total.comparaciones_descuento.anterior, { desde: '2026-11-01', hasta: '2026-11-11',
+    estado: 'comparable', referencia_porcentaje: '2.50', cambio_puntos: '0.17' });
+});

@@ -79,12 +79,28 @@ function signoCambio(cambio, medida) {
   return v > 0n ? 1 : v < 0n ? -1 : 0;
 }
 
+// Peso del descuento: el cambio llega en puntos porcentuales ("1.50"). Más descuento es margen regalado, así que los colores
+// van al revés que en ventas: subir es rojo y bajar es verde.
+const PUNTOS = /^-?\d+\.\d{2}$/;
+function presentarPuntos(c) {
+  const cambio = c.estado === "comparable" && PUNTOS.test(c.cambio_puntos ?? "") ? c.cambio_puntos : null;
+  const signo = cambio === null || /^-?0\.00$/.test(cambio) ? 0 : cambio.startsWith("-") ? -1 : 1;
+  const flecha = signo === 1 ? "sube" : signo === -1 ? "baja" : null;
+  const color = flecha === "sube" ? "roja" : flecha === "baja" ? "verde" : null;
+  const texto = cambio !== null
+    ? `${signo === 1 ? "+" : ""}${signo === 0 ? "0.00" : cambio} pts`
+    : ESTADOS_COMPARACION[c.estado] || "Comparación no disponible";
+  return { estado: c.estado, texto, flecha, color, referencia: c.referencia_porcentaje ?? null, cambio, porcentaje: null };
+}
+
 /**
  * Comparación de una medida contra una referencia (mes anterior o año anterior).
- * medida: "centavos" (ventas, ticket) o "numero" (número de ventas). Flecha solo con cambio distinto de cero.
+ * medida: "centavos" (ventas, ticket), "numero" (número de ventas) o "puntos" (% de descuento).
+ * Flecha solo con cambio distinto de cero.
  */
 export function presentarComparacion(c, medida) {
   if (!c) return { estado: null, texto: "Sin dato", flecha: null, color: null };
+  if (medida === "puntos") return presentarPuntos(c);
   const { referencia, cambio } = valoresComparacion(c, medida);
   const signo = c.estado === "comparable" || c.estado === "referencia_cero" ? signoCambio(cambio, medida) : null;
   const flecha = signo === 1 ? "sube" : signo === -1 ? "baja" : null;
@@ -105,7 +121,7 @@ export function presentarComparacion(c, medida) {
 function comparacionesDe(t) {
   const par = (obj, medida) => ({ anterior: presentarComparacion(obj?.anterior, medida), anual: presentarComparacion(obj?.anual, medida) });
   return { venta: par(t.comparaciones, "centavos"), numero: par(t.comparaciones_numero_ventas, "numero"),
-    ticket: par(t.comparaciones_ticket, "centavos") };
+    ticket: par(t.comparaciones_ticket, "centavos"), descuento: par(t.comparaciones_descuento, "puntos") };
 }
 
 // ── Utilidad ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -259,6 +275,9 @@ const COLUMNAS_COMPARACION = [
   ["comparaciones_ticket", "centavos", { anterior: ["Ticket mes anterior", "Cambio ticket vs mes anterior", "% ticket vs mes anterior",
     "Estado ticket vs mes anterior"], anual: ["Ticket año anterior", "Cambio ticket vs año anterior", "% ticket vs año anterior",
     "Estado ticket vs año anterior"] }],
+  ["comparaciones_descuento", "puntos", { anterior: ["% de descuento mes anterior", "Cambio en puntos de descuento vs mes anterior",
+    "Estado descuento vs mes anterior"], anual: ["% de descuento año anterior", "Cambio en puntos de descuento vs año anterior",
+    "Estado descuento vs año anterior"] }],
 ];
 
 export const ENCABEZADOS_CSV_VENTAS = [
@@ -271,6 +290,11 @@ export const ENCABEZADOS_CSV_VENTAS = [
 ];
 
 function celdasComparacion(c, medida) {
+  if (medida === "puntos") {
+    if (!c) return ["", "", "Sin dato"];
+    const p = presentarComparacion(c, medida);
+    return [p.referencia ?? "", p.cambio ?? "", ESTADOS_COMPARACION[c.estado] || p.texto];
+  }
   if (!c) return ["", "", "", "Sin dato"];
   const p = presentarComparacion(c, medida);
   const plano = (v) => (medida === "numero" ? (Number.isInteger(v) ? String(v) : "") : pesosPlanos(v));

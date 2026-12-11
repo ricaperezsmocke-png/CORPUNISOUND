@@ -165,7 +165,7 @@ function RenglonTabla({ p, abierto, onAlternar, leyenda, esTotal }) {
         <td className={celdaCls}><Medida {...p.venta} comparaciones={p.comparaciones.venta} /></td>
         <td className={celdaCls}><Medida texto={p.numero.texto} comparaciones={p.comparaciones.numero} /></td>
         <td className={celdaCls}><Medida texto={p.ticket.texto} comparaciones={p.comparaciones.ticket} /></td>
-        <td className={celdaCls}><Medida texto={p.descuento.texto} /></td>
+        <td className={celdaCls}><Medida texto={p.descuento.texto} comparaciones={p.comparaciones.descuento} /></td>
         <td className={celdaCls}><Utilidad u={p.utilidad} /></td>
         <td className={`${celdaCls} text-xs text-slate-600`}>
           <div className="break-words">{p.margen}</div>
@@ -190,7 +190,10 @@ function Tarjeta({ p, abierto, onAlternar, leyenda, esTotal }) {
       <div className="grid grid-cols-2 gap-2">
         <div><div className="text-[11px] text-slate-500">Número de ventas</div><Medida texto={p.numero.texto} comparaciones={p.comparaciones.numero} /></div>
         <div><div className="text-[11px] text-slate-500">Ticket promedio</div><Medida texto={p.ticket.texto} comparaciones={p.comparaciones.ticket} /></div>
-        <div><div className="text-[11px] text-slate-500">% de descuento</div><Medida texto={p.descuento.texto} /></div>
+        <div>
+          <div className="text-[11px] text-slate-500">% de descuento</div>
+          <Medida texto={p.descuento.texto} comparaciones={p.comparaciones.descuento} />
+        </div>
         <div><div className="text-[11px] text-slate-500">{ROTULO_UTILIDAD}</div><Utilidad u={p.utilidad} /></div>
       </div>
       <div className="text-xs text-slate-600 break-words">Margen: {p.margen} · {p.cobertura}</div>

@@ -81,6 +81,23 @@ function comparacion({ estado, periodo, actual, referencia, sufijo }) {
     ...campos(referencia, cambio, porcentajeTexto(cambio, referencia)) };
 }
 const comoCentavos = c => ({ ...c, referencia_centavos: texto(c.referencia_centavos), cambio_centavos: texto(c.cambio_centavos) });
+// Peso del descuento: comparación en puntos porcentuales entre los % ya redondeados (lo que se ve en pantalla cuadra).
+// `actual` y `referencia` son { importe, descuento } en BigInt, o null si no se leyó.
+const centesimas = pct => BigInt(pct.replace('.', ''));
+function puntosTexto(c) {
+  const absoluto = (c < 0n ? -c : c).toString().padStart(3, '0');
+  return `${c < 0n ? '-' : ''}${absoluto.slice(0, -2)}.${absoluto.slice(-2)}`;
+}
+function comparacionDescuento({ estado, periodo, actual, referencia }) {
+  const base = { desde: periodo.desde, hasta: periodo.hasta };
+  const vacia = e => ({ ...base, estado: e, referencia_porcentaje: null, cambio_puntos: null });
+  if (estado) return vacia(estado);
+  const pctActual = actual ? porcentajeDescuento(actual.descuento, actual.importe) : null;
+  const pctReferencia = referencia ? porcentajeDescuento(referencia.descuento, referencia.importe) : null;
+  if (pctActual === null || pctReferencia === null) return vacia('sin_referencia');
+  return { ...base, estado: 'comparable', referencia_porcentaje: pctReferencia,
+    cambio_puntos: puntosTexto(centesimas(pctActual) - centesimas(pctReferencia)) };
+}
 const comoNumero = c => ({ ...c, referencia: c.referencia === null ? null : Number(c.referencia),
   cambio: c.cambio === null ? null : Number(c.cambio) });
 
@@ -89,7 +106,11 @@ function resumirTienda(sqlite, sucursal, periodos) {
   const oficial = ventaDelPeriodo(sqlite, id, rangoDelMes(periodos.mes));
   const primeraFecha = sqlite.prepare(SQL_PRIMERA).get({ suc: id }).primera ?? null;
   const actual = periodos.parcial ? ventaDelPeriodo(sqlite, id, periodos.actual) : oficial;
-  const comparaciones = {}, numero = {}, ticket = {}, crudas = {};
+  const utilidad = acumularUtilidad(sqlite, { sucursal_id: id, ...rangoDelMes(periodos.mes) });
+  const pesoDe = rango => ({ importe: rango.importe, descuento: rango.descuento });
+  const descActual = actual.observado
+    ? pesoDe(periodos.parcial ? acumularUtilidad(sqlite, { sucursal_id: id, ...periodos.actual }).a : utilidad.a) : null;
+  const comparaciones = {}, numero = {}, ticket = {}, descuento = {}, crudas = {};
   for (const clave of ['anterior', 'anual']) {
     const periodo = periodos[clave];
     const estado = estadoComparacion({ actualObservado: actual.observado, primeraFecha, referencia: periodo });
@@ -97,14 +118,15 @@ function resumirTienda(sqlite, sucursal, periodos) {
     // Referencia vacía con historia previa: "antes $0".
     const refVenta = ref ? (ref.venta ?? 0n) : null;
     const refNumero = ref ? (ref.numero ?? 0n) : null;
-    crudas[clave] = { estado, periodo, actual, refVenta, refNumero };
+    const refDesc = ref ? pesoDe(acumularUtilidad(sqlite, { sucursal_id: id, ...periodo }).a) : null;
+    crudas[clave] = { estado, periodo, actual, refVenta, refNumero, descActual, refDesc };
+    descuento[clave] = comparacionDescuento({ estado, periodo, actual: descActual, referencia: refDesc });
     comparaciones[clave] = comoCentavos(comparacion({ estado, periodo, actual: actual.venta, referencia: refVenta, sufijo: '_centavos' }));
     numero[clave] = comoNumero(comparacion({ estado, periodo, actual: actual.numero, referencia: refNumero, sufijo: '' }));
     ticket[clave] = comoCentavos(comparacion({ estado, periodo, actual: ticketDe(actual),
       referencia: ref && refNumero > 0n ? divisionRedondeada(refVenta, refNumero) : null, sufijo: '_centavos' }));
   }
   const avisos = oficial.observado && oficial.motivo ? [oficial.motivo] : [];
-  const utilidad = acumularUtilidad(sqlite, { sucursal_id: id, ...rangoDelMes(periodos.mes) });
   const pagos = acumularPagos(sqlite, { sucursal_id: id, ...rangoDelMes(periodos.mes) });
   return {
     tienda: {
@@ -112,7 +134,7 @@ function resumirTienda(sqlite, sucursal, periodos) {
       venta_centavos: texto(oficial.venta), cliente_centavos: texto(oficial.cliente), mostrador_centavos: texto(oficial.mostrador),
       numero_ventas: oficial.numero === null ? null : Number(oficial.numero), ticket_promedio_centavos: texto(ticketDe(oficial)),
       primera_fecha: primeraFecha, comparaciones, comparaciones_numero_ventas: numero, comparaciones_ticket: ticket,
-      utilidad: consultarUtilidadDe(utilidad), pagos: consultarPagosDe(pagos),
+      comparaciones_descuento: descuento, utilidad: consultarUtilidadDe(utilidad), pagos: consultarPagosDe(pagos),
     },
     oficial, crudas, utilidad: utilidad.a, pagos,
   };
@@ -170,7 +192,9 @@ function salidaUtilidad(a) {
     cobertura_porcentaje: porcentajeTexto(a.vendidoCon, a.ventaOficial),
   };
 }
-const pesoDescuento = (descuento, importe) => ({ descuento_centavos: texto(descuento), descuento_porcentaje: porcentajeTexto(descuento, importe + descuento) });
+// % de descuento sobre el precio antes de descontar (importe + descuento). Única definición: tienda, total y comparaciones.
+const porcentajeDescuento = (descuento, importe) => porcentajeTexto(descuento, importe + descuento);
+const pesoDescuento = (descuento, importe) => ({ descuento_centavos: texto(descuento), descuento_porcentaje: porcentajeDescuento(descuento, importe) });
 
 function acumularUtilidad(sqlite, { sucursal_id, desde, hasta }) {
   const params = { suc: sucursal_id, desde, hasta };
@@ -289,6 +313,15 @@ function compararTotal(resumenes, clave, medida) {
   return { estado, periodo, actual, referencia };
 }
 
+// Descuento global: sobre sumas de importe y descuento de todas las tiendas, con el mismo estado que la venta global.
+function compararDescuentoTotal(resumenes, clave) {
+  const { estado, periodo } = compararTotal(resumenes, clave, 'venta');
+  if (estado) return comparacionDescuento({ estado, periodo });
+  const sumarPeso = lista => ({ importe: sumar(lista.map(p => p?.importe ?? 0n)), descuento: sumar(lista.map(p => p?.descuento ?? 0n)) });
+  const crudas = resumenes.map(r => r.crudas[clave]);
+  return comparacionDescuento({ estado, periodo, actual: sumarPeso(crudas.map(c => c.descActual)), referencia: sumarPeso(crudas.map(c => c.refDesc)) });
+}
+
 function resumirTotal(resumenes) {
   if (!resumenes.length) return null;
   const conDatos = resumenes.filter(r => r.oficial.observado);
@@ -298,8 +331,9 @@ function resumirTotal(resumenes) {
   const completo = sinDatos.length === 0;
   const venta = completo ? subtotal : null;
   const numero = completo ? subtotalNumero : null;
-  const comparaciones = {}, numeroComp = {}, ticketComp = {};
+  const comparaciones = {}, numeroComp = {}, ticketComp = {}, descuentoComp = {};
   for (const clave of ['anterior', 'anual']) {
+    descuentoComp[clave] = compararDescuentoTotal(resumenes, clave);
     const v = compararTotal(resumenes, clave, 'venta');
     const n = compararTotal(resumenes, clave, 'numero');
     comparaciones[clave] = comoCentavos(comparacion({ ...v, sufijo: '_centavos' }));
@@ -314,6 +348,7 @@ function resumirTotal(resumenes) {
     numero_ventas: numero === null ? null : Number(numero),
     ticket_promedio_centavos: venta !== null && numero > 0n ? texto(divisionRedondeada(venta, numero)) : null,
     comparaciones, comparaciones_numero_ventas: numeroComp, comparaciones_ticket: ticketComp,
+    comparaciones_descuento: descuentoComp,
     utilidad: totalUtilidad(resumenes.map(r => r.utilidad), sinDatos.length), pagos: totalPagos(resumenes),
   };
 }
