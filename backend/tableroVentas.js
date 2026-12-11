@@ -106,15 +106,16 @@ function resumirTienda(sqlite, sucursal, periodos) {
   }
   const avisos = oficial.observado && oficial.motivo ? [oficial.motivo] : [];
   const utilidad = acumularUtilidad(sqlite, { sucursal_id: id, ...rangoDelMes(periodos.mes) });
+  const pagos = acumularPagos(sqlite, { sucursal_id: id, ...rangoDelMes(periodos.mes) });
   return {
     tienda: {
       sucursal_id: id, nombre: sucursal.nombre, estado: oficial.observado ? 'con_datos' : 'sin_datos', avisos,
       venta_centavos: texto(oficial.venta), cliente_centavos: texto(oficial.cliente), mostrador_centavos: texto(oficial.mostrador),
       numero_ventas: oficial.numero === null ? null : Number(oficial.numero), ticket_promedio_centavos: texto(ticketDe(oficial)),
       primera_fecha: primeraFecha, comparaciones, comparaciones_numero_ventas: numero, comparaciones_ticket: ticket,
-      utilidad: consultarUtilidadDe(utilidad),
+      utilidad: consultarUtilidadDe(utilidad), pagos: consultarPagosDe(pagos),
     },
-    oficial, crudas, utilidad: utilidad.a,
+    oficial, crudas, utilidad: utilidad.a, pagos,
   };
 }
 
@@ -227,6 +228,47 @@ function totalUtilidad(acumulados, tiendasSinDatos) {
   return { ...salidaUtilidad(t), ...pesoDescuento(t.descuento, t.importe) };
 }
 
+// ── Dinero que entró por forma de pago (tarea 7) ─────────────────────────────────────────────────────────────
+// Solo `calculado` de los pagos del corte; nunca lo contado ni el retiro. Los IDs se devuelven tal cual: el nombre lo pone
+// la pantalla con nombreFormaPago. Incluye abonos y anticipos, así que no cuadra al centavo con las ventas.
+const SQL_CORTES = `SELECT COUNT(*) AS n FROM sicar_cortes WHERE sucursal_id=@suc AND fecha_local >= @desde AND fecha_local < @hasta`;
+const SQL_PAGOS = `SELECT p.tpa_id, SUM(p.calculado_centavos) AS calculado FROM sicar_cortes c
+  JOIN sicar_cortes_pagos p ON p.sucursal_id=c.sucursal_id AND p.cor_id=c.cor_id
+  WHERE c.sucursal_id=@suc AND c.fecha_local >= @desde AND c.fecha_local < @hasta
+  GROUP BY p.tpa_id ORDER BY CAST(p.tpa_id AS INTEGER), p.tpa_id`;
+
+function salidaPagos(formas, total) {
+  return formas.map(([tpa_id, calculado]) => ({ tpa_id, calculado_centavos: texto(calculado), porcentaje: porcentajeTexto(calculado, total) }));
+}
+
+function acumularPagos(sqlite, { sucursal_id, desde, hasta }) {
+  const params = { suc: sucursal_id, desde, hasta };
+  const cortes = sqlite.prepare(SQL_CORTES).get(params).n;
+  const formas = sqlite.prepare(SQL_PAGOS).all(params).map(f => [f.tpa_id, BigInt(f.calculado)]);
+  return { cortes, formas, total: cortes ? sumar(formas.map(([, v]) => v)) : null };
+}
+
+function consultarPagosTienda(sqlite, rango) {
+  return consultarPagosDe(acumularPagos(sqlite, rango));
+}
+function consultarPagosDe({ cortes, formas, total }) {
+  if (!cortes) return { estado: 'sin_datos', cortes: 0, total_centavos: null, formas: [] };
+  return { estado: 'con_datos', cortes, total_centavos: texto(total), formas: salidaPagos(formas, total) };
+}
+
+// Total: suma de lo conocido; si alguna tienda no tiene cortes en el periodo, el total es parcial y dice cuáles faltan.
+function totalPagos(resumenes) {
+  const conCortes = resumenes.filter(r => r.pagos.cortes > 0);
+  const faltantes = resumenes.filter(r => r.pagos.cortes === 0).map(r => r.tienda.sucursal_id);
+  if (!conCortes.length) return { estado: 'sin_datos', cortes: 0, total_centavos: null, tiendas_sin_cortes: faltantes, formas: [] };
+  const porForma = new Map();
+  for (const r of conCortes) for (const [tpa, v] of r.pagos.formas) porForma.set(tpa, (porForma.get(tpa) ?? 0n) + v);
+  const formas = [...porForma].sort(([a], [b]) => (Number(a) - Number(b)) || (a < b ? -1 : a > b ? 1 : 0));
+  const total = sumar(conCortes.map(r => r.pagos.total));
+  return { estado: faltantes.length ? 'parcial' : 'completo', cortes: conCortes.reduce((n, r) => n + r.pagos.cortes, 0),
+    total_centavos: texto(total), tiendas_sin_cortes: faltantes, formas: salidaPagos(formas, total) };
+}
+
 // Tiendas con agente SICAR (sicar_tiendas), sin MercadoLibre; el nombre sale del catálogo de sucursales.
 function tiendasSicar(sqlite, sucursales) {
   const nombres = new Map((sucursales || []).map(s => [Number(s.id), s.nombre ?? null]));
@@ -273,7 +315,7 @@ function resumirTotal(resumenes) {
     numero_ventas: numero === null ? null : Number(numero),
     ticket_promedio_centavos: venta !== null && numero > 0n ? texto(divisionRedondeada(venta, numero)) : null,
     comparaciones, comparaciones_numero_ventas: numeroComp, comparaciones_ticket: ticketComp,
-    utilidad: totalUtilidad(resumenes.map(r => r.utilidad), sinDatos.length),
+    utilidad: totalUtilidad(resumenes.map(r => r.utilidad), sinDatos.length), pagos: totalPagos(resumenes),
   };
 }
 
@@ -302,5 +344,6 @@ function consultarSerieVentas(sqlite, { desde, hasta, ahora, sucursales }) {
 }
 
 module.exports = {
-  periodosVentas, consultarVentasMes, consultarSerieVentas, consultarUtilidadTienda, moverMes, porcentajeTexto, LEYENDA,
+  periodosVentas, consultarVentasMes, consultarSerieVentas, consultarUtilidadTienda, consultarPagosTienda, moverMes, porcentajeTexto,
+  LEYENDA,
 };
