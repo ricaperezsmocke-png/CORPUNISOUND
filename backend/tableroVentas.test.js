@@ -64,11 +64,102 @@ function prepararDB(t) {
 const mesDe = (sqlite, mes, ahora = DIC_10) => consultarVentasMes(sqlite, { mes, ahora, sucursales: SUCURSALES });
 const tiendaDe = (resumen, id) => resumen.tiendas.find(t => t.sucursal_id === id);
 
+const recepcion = (sqlite, id, fecha) => sqlite.prepare('UPDATE sicar_tiendas SET ultima_recepcion=? WHERE sucursal_id=?').run(fecha, id);
+
+test('cero real: CEDIS vivo permite total definitivo, comparaciones y utilidad completa sin cortes', t => {
+  const { sqlite, s } = prepararDB(t);
+  for (const id of [1, 6]) {
+    s.venta(id, { fecha: '2025-10-01T12:00:00' });
+    recepcion(sqlite, id, '2026-12-10T16:00:00Z');
+  }
+  const v = s.venta(1, { cli: '7', fecha: '2026-12-03T12:00:00', detalles: [{ art: '7', importe: 10000 }] });
+  s.costo(1, v, '7', '6000');
+  const r = mesDe(sqlite, '2026-12');
+  const cedis = tiendaDe(r, 6);
+  assert.deepEqual([cedis.estado, cedis.venta_centavos, cedis.numero_ventas, cedis.utilidad.estado], ['con_datos', '0', 0, 'sin_ventas']);
+  assert.equal(cedis.pagos.estado, 'sin_datos');
+  assert.equal(r.total.venta_centavos, '10000');
+  assert.deepEqual(r.total.tiendas_sin_datos, []);
+  assert.equal(r.total.utilidad.estado, 'completa');
+  for (const clave of ['anterior', 'anual']) {
+    assert.equal(r.total.comparaciones[clave].estado, 'referencia_cero');
+    assert.equal(r.total.comparaciones[clave].cambio_centavos, '10000');
+  }
+  const serie = consultarSerieVentas(sqlite, { desde: '2026-01', hasta: '2026-12', ahora: DIC_10, sucursales: SUCURSALES });
+  assert.ok(serie.series.find(x => x.sucursal_id === 6).puntos.every(p => p.estado === 'con_datos' && p.venta_centavos === '0'));
+});
+
+for (const [horas, observado] of [[2, true], [36, true], [36.001, false], [40, false]]) {
+  test(`cero real: mes actual con recepción hace ${horas} horas`, t => {
+    const { sqlite, s } = prepararDB(t);
+    s.venta(6, { cli: '7', fecha: '2026-09-01T12:00:00' });
+    recepcion(sqlite, 6, new Date(DIC_10.getTime() - horas * 3600000).toISOString());
+    const r = mesDe(sqlite, '2026-12');
+    assert.equal(r.tiendas[0].venta_centavos, observado ? '0' : null);
+    assert.equal(r.total.venta_centavos, observado ? '0' : null);
+    assert.deepEqual(r.total.tiendas_sin_datos, observado ? [] : [6]);
+  });
+}
+
+for (const [fecha, observado] of [['2026-12-01T06:00:00Z', true], ['2026-12-01T05:59:59Z', false], [null, false], ['inválida', false]]) {
+  test(`cero real: mes cerrado comprueba fin local con recepción ${fecha}`, t => {
+    const { sqlite, s } = prepararDB(t);
+    s.venta(6, { fecha: '2026-09-01T12:00:00' });
+    recepcion(sqlite, 6, fecha);
+    const r = mesDe(sqlite, '2026-11');
+    assert.equal(r.tiendas[0].venta_centavos, observado ? '0' : null);
+    s.venta(6, { cli: '7', fecha: '2026-12-03T12:00:00' });
+    const c = mesDe(sqlite, '2026-12').tiendas[0].comparaciones.anterior;
+    // La referencia parcial termina el 11 de noviembre, antes que el mes completo.
+    assert.equal(c.estado, fecha && fecha !== 'inválida' ? 'referencia_cero' : 'sin_datos');
+  });
+}
+
+test('cero real: historia posterior o justo al inicio no habilita cero, ni un agente ausente', t => {
+  const { sqlite, s } = prepararDB(t);
+  for (const [id, fecha] of [[1, '2026-12-02T12:00:00'], [6, '2026-12-01T00:00:00']]) {
+    s.venta(id, { fecha, estado: 'cancelada' });
+    recepcion(sqlite, id, '2026-12-10T16:00:00Z');
+  }
+  const r = mesDe(sqlite, '2026-12');
+  assert.ok(r.tiendas.every(x => x.estado === 'sin_datos' && x.venta_centavos === null));
+  assert.ok(!r.tiendas.some(x => x.sucursal_id === 2));
+});
+
+test('mostrador por fecha: referencia vacía antigua y mes mostrado antiguo no comparan', t => {
+  const { sqlite, s } = prepararDB(t);
+  s.venta(1, { cli: '7', fecha: '2023-01-01T12:00:00' });
+  s.venta(1, { fecha: '2025-01-05T12:00:00' });
+  s.venta(1, { cli: '7', fecha: '2025-03-05T12:00:00' });
+  // Sin recepción: el vacío de 2024 no está certificado como cero real.
+  assert.equal(mesDe(sqlite, '2025-03').tiendas[0].comparaciones.anual.estado, 'sin_referencia');
+  s.venta(1, { cli: '7', fecha: '2024-03-05T12:00:00' });
+  const antigua = mesDe(sqlite, '2024-03').tiendas[0];
+  assert.deepEqual(antigua.avisos, ['sin_mostrador']);
+  assert.ok(Object.values(antigua.comparaciones).every(c => c.estado === 'sin_referencia'));
+  const serie = consultarSerieVentas(sqlite, { desde: '2024-02', hasta: '2024-03', ahora: DIC_10, sucursales: SUCURSALES });
+  assert.ok(serie.series[0].puntos.every(p => p.estado === 'sin_mostrador'));
+});
+
+test('mostrador por fecha: CEDIS con cero mostrador posterior compara y conserva aviso del mes', t => {
+  const { sqlite, s } = prepararDB(t);
+  for (const id of [1, 6]) {
+    s.venta(id, { fecha: '2025-01-01T12:00:00' });
+    s.venta(id, { cli: '7', fecha: '2026-11-05T12:00:00', centavos: 1000 });
+    s.venta(id, { cli: '7', fecha: '2026-12-05T12:00:00', centavos: 2000 });
+  }
+  const r = mesDe(sqlite, '2026-12');
+  assert.deepEqual(tiendaDe(r, 6).avisos, ['sin_mostrador']);
+  assert.equal(r.total.comparaciones.anterior.porcentaje, '100.00');
+  const serie = consultarSerieVentas(sqlite, { desde: '2026-11', hasta: '2026-12', ahora: DIC_10, sucursales: SUCURSALES });
+  assert.ok(serie.series.every(x => x.puntos.every(p => p.estado === 'con_datos')));
+});
+
 for (const [mes, referencia, clave] of [['2025-03', '2024-03', 'anual'], ['2025-01', '2024-12', 'anterior']]) {
   test(`arreglo2: ${mes} no compara contra ${referencia} sin mostrador, tienda y total`, t => {
     const { sqlite, s } = prepararDB(t);
     for (const id of [1, 2]) {
-      s.venta(id, { fecha: '2023-01-01T12:00:00', centavos: 100 });
+      s.venta(id, { cli: id === 1 ? '7' : null, fecha: '2023-01-01T12:00:00', centavos: 100 });
       s.venta(id, { cli: '7', fecha: `${referencia}-05T12:00:00`, centavos: 10000,
         detalles: [{ art: '7', importe: 10000, descuento: 100 }] });
       s.venta(id, { cli: '7', fecha: `${mes}-05T12:00:00`, centavos: 10000,
@@ -110,13 +201,16 @@ test('arreglo2: solo ventas invalidas no son datos; referencia vacia conserva an
   for (const fila of mesDe(sqlite, '2026-11').tiendas) {
     assert.deepEqual([fila.estado, fila.venta_centavos, fila.numero_ventas], ['sin_datos', null, null]);
   }
+  const serie = consultarSerieVentas(sqlite, { desde: '2026-11', hasta: '2026-11', ahora: DIC_10, sucursales: SUCURSALES });
+  assert.ok(serie.series.every(s => s.puntos[0].estado === 'sin_datos' && s.puntos[0].venta_centavos === null));
+  // La recepción posterior certifica el vacío tanto en referencias como en el mes mostrado.
+  for (const id of [1, 2, 3, 4]) recepcion(sqlite, id, '2026-12-10T16:00:00Z');
   const dic = mesDe(sqlite, '2026-12');
   for (const fila of [...dic.tiendas, dic.total]) {
     assert.equal(fila.comparaciones.anterior.estado, 'referencia_cero');
     assert.equal(fila.comparaciones.anterior.referencia_centavos, '0');
   }
-  const serie = consultarSerieVentas(sqlite, { desde: '2026-11', hasta: '2026-11', ahora: DIC_10, sucursales: SUCURSALES });
-  assert.ok(serie.series.every(s => s.puntos[0].estado === 'sin_datos' && s.puntos[0].venta_centavos === null));
+  assert.ok(mesDe(sqlite, '2026-11').tiendas.every(x => x.venta_centavos === '0' && x.numero_ventas === 0));
   s.venta(1, { fecha: '2026-11-06T12:00:00', centavos: 0 });
   assert.deepEqual([mesDe(sqlite, '2026-11').tiendas[0].estado, mesDe(sqlite, '2026-11').tiendas[0].venta_centavos], ['con_datos', '0']);
 });
@@ -195,7 +289,8 @@ test('numero de ventas y ticket', t => {
 
 test('comparacion parcial e historia', t => {
   const { sqlite, s } = prepararDB(t);
-  s.venta(1, { cli: '7', fecha: '2025-11-15T12:00:00', centavos: 1000 });
+  s.venta(1, { fecha: '2025-11-15T12:00:00', centavos: 1000 });
+  recepcion(sqlite, 1, '2026-12-10T16:00:00Z');
   s.venta(1, { fecha: '2025-12-05T12:00:00', centavos: 8000 });
   s.venta(1, { cli: '7', fecha: '2025-12-20T12:00:00', centavos: 50000 });
   s.venta(1, { fecha: '2026-11-05T12:00:00', centavos: 10000 });
@@ -215,12 +310,13 @@ test('comparacion parcial e historia', t => {
   assert.equal(nov.venta_centavos, '100000');
   assert.deepEqual(nov.comparaciones.anterior, { desde: '2026-10-01', hasta: '2026-11-01', estado: 'referencia_cero',
     referencia_centavos: '0', cambio_centavos: '100000', porcentaje: null });
-  assert.deepEqual(nov.comparaciones.anual, { desde: '2025-11-01', hasta: '2025-12-01', estado: 'sin_historia',
+  assert.deepEqual(nov.comparaciones.anual, { desde: '2025-11-01', hasta: '2025-12-01', estado: 'sin_referencia',
     referencia_centavos: null, cambio_centavos: null, porcentaje: null });
   // Primera fecha 31 de octubre habilita noviembre (aunque sea una cancelada); 1 de noviembre a las 00:00 no.
-  s.venta(2, { cli: '7', fecha: '2026-10-31T23:59:59', estado: 'cancelada', centavos: 500 });
+  s.venta(2, { fecha: '2026-10-31T23:59:59', estado: 'cancelada', centavos: 500 });
+  recepcion(sqlite, 2, '2026-12-10T16:00:00Z');
   s.venta(2, { cli: '7', fecha: '2026-12-02T12:00:00', centavos: 3000 });
-  s.venta(6, { cli: '7', fecha: '2026-11-01T00:00:00', estado: 'cancelada', centavos: 500 });
+  s.venta(6, { fecha: '2026-11-01T00:00:00', estado: 'cancelada', centavos: 500 });
   s.venta(6, { cli: '7', fecha: '2026-12-02T12:00:00', centavos: 3000 });
   const dic = mesDe(sqlite, '2026-12');
   assert.equal(tiendaDe(dic, 2).comparaciones.anterior.estado, 'referencia_cero');
@@ -230,7 +326,7 @@ test('comparacion parcial e historia', t => {
 
 test('numero de ventas y ticket llevan sus comparaciones con las mismas reglas', t => {
   const { sqlite, s } = prepararDB(t);
-  s.venta(1, { cli: '7', fecha: '2026-10-15T12:00:00', centavos: 1000 });
+  s.venta(1, { fecha: '2026-10-15T12:00:00', centavos: 1000 });
   s.venta(1, { fecha: '2026-11-02T12:00:00', centavos: 4000 });
   s.venta(1, { cli: '7', fecha: '2026-11-03T12:00:00', centavos: 6000 });
   s.venta(1, { cli: '7', fecha: '2026-11-20T12:00:00', centavos: 99000 });
@@ -241,13 +337,14 @@ test('numero de ventas y ticket llevan sus comparaciones con las mismas reglas',
     referencia: 2, cambio: 1, porcentaje: '50.00' });
   assert.deepEqual(oco.comparaciones_ticket.anterior, { desde: '2026-11-01', hasta: '2026-11-11', estado: 'comparable',
     referencia_centavos: '5000', cambio_centavos: '-1000', porcentaje: '-20.00' });
-  assert.equal(oco.comparaciones_numero_ventas.anual.estado, 'sin_historia');
-  assert.equal(oco.comparaciones_ticket.anual.estado, 'sin_historia');
+  assert.equal(oco.comparaciones_numero_ventas.anual.estado, 'sin_referencia');
+  assert.equal(oco.comparaciones_ticket.anual.estado, 'sin_referencia');
 });
 
 test('referencia cero y calendario', t => {
   const { sqlite, s } = prepararDB(t);
-  s.venta(1, { cli: '7', fecha: '2026-10-15T12:00:00', centavos: 10000 });
+  s.venta(1, { fecha: '2026-10-15T12:00:00', centavos: 10000 });
+  recepcion(sqlite, 1, '2026-12-10T16:00:00Z');
   s.venta(1, { cli: '7', fecha: '2026-12-03T12:00:00', centavos: 12000 });
   const oco = tiendaDe(mesDe(sqlite, '2026-12'), 1);
   assert.deepEqual(oco.comparaciones.anterior, { desde: '2026-11-01', hasta: '2026-11-11', estado: 'referencia_cero',
@@ -278,11 +375,12 @@ test('tiendas y huecos', t => {
   s.venta(5, { centavos: 70000 });
   s.tienda(7);
   s.tienda(8);
-  s.venta(1, { cli: '7', fecha: '2026-10-15T12:00:00', centavos: 1000 });
+  s.venta(1, { fecha: '2026-10-15T12:00:00', centavos: 1000 });
   s.venta(1, { cli: '7', fecha: '2026-12-02T12:00:00', centavos: 10000 });
   s.venta(1, { fecha: '2026-11-02T12:00:00', centavos: 8000 });
   s.venta(6, { cli: '7', fecha: '2026-12-02T12:00:00', centavos: 5000 });
-  s.venta(6, { cli: '7', fecha: '2026-03-02T12:00:00', estado: 'cancelada', centavos: 5000 });
+  s.venta(6, { fecha: '2026-03-02T12:00:00', estado: 'cancelada', centavos: 5000 });
+  recepcion(sqlite, 6, '2026-12-10T16:00:00Z');
   const r = mesDe(sqlite, '2026-12');
   assert.deepEqual(r.tiendas.map(x => [x.sucursal_id, x.nombre]), [[1, 'Ocosingo'], [6, 'CEDIS'], [7, 'Innotec'], [8, null]]);
   assert.deepEqual([tiendaDe(r, 7).estado, tiendaDe(r, 7).venta_centavos, tiendaDe(r, 7).numero_ventas], ['sin_datos', null, null]);
@@ -297,7 +395,7 @@ test('tiendas y huecos', t => {
   assert.deepEqual(soloConDatos.total.tiendas_sin_datos, []);
   assert.deepEqual(soloConDatos.total.comparaciones.anterior, { desde: '2026-11-01', hasta: '2026-11-11', estado: 'comparable',
     referencia_centavos: '8000', cambio_centavos: '7000', porcentaje: '87.50' });
-  assert.equal(soloConDatos.total.comparaciones.anual.estado, 'sin_historia', 'una tienda sin historia anula la global');
+  assert.equal(soloConDatos.total.comparaciones.anual.estado, 'sin_referencia', 'antes de la carga de mostrador anula la global');
   const vacio = new Database(':memory:');
   t.after(() => vacio.close());
   crearRepositorioSicar(vacio);
@@ -309,18 +407,18 @@ test('serie de doce meses con huecos y ceros observados', t => {
   s.tienda(7);
   s.venta(1, { cli: '7', fecha: '2026-03-02T12:00:00', centavos: 1000 });
   s.venta(1, { cli: '7', fecha: '2026-05-02T12:00:00', estado: 'cancelada', centavos: 1000 });
-  s.venta(1, { fecha: '2026-06-02T12:00:00', centavos: 0 });
+  s.venta(1, { fecha: '2026-06-01T00:00:00', centavos: 0 });
   s.venta(1, { cli: '7', fecha: '2026-12-02T12:00:00', centavos: 2500 });
   const serie = consultarSerieVentas(sqlite, { desde: '2026-01', hasta: '2026-12', ahora: DIC_10, sucursales: SUCURSALES });
   assert.equal(serie.meses.length, 12);
   assert.deepEqual(serie.tiendas.map(x => x.sucursal_id), [1, 7]);
   const oco = serie.series.find(x => x.sucursal_id === 1).puntos;
   assert.equal(oco.length, 12);
-  assert.deepEqual(oco[0], { mes: '2026-01', venta_centavos: null, estado: 'sin_datos', parcial: false });
+  assert.deepEqual(oco[0], { mes: '2026-01', venta_centavos: null, estado: 'sin_mostrador', parcial: false });
   assert.deepEqual(oco[2], { mes: '2026-03', venta_centavos: '1000', estado: 'sin_mostrador', parcial: false });
-  assert.deepEqual(oco[4], { mes: '2026-05', venta_centavos: null, estado: 'sin_datos', parcial: false });
+  assert.deepEqual(oco[4], { mes: '2026-05', venta_centavos: null, estado: 'sin_mostrador', parcial: false });
   assert.deepEqual(oco[5], { mes: '2026-06', venta_centavos: '0', estado: 'con_datos', parcial: false });
-  assert.deepEqual(oco[11], { mes: '2026-12', venta_centavos: '2500', estado: 'sin_mostrador', parcial: true });
+  assert.deepEqual(oco[11], { mes: '2026-12', venta_centavos: '2500', estado: 'con_datos', parcial: true });
   assert.ok(serie.series.find(x => x.sucursal_id === 7).puntos.every(p => p.venta_centavos === null));
 });
 
@@ -471,7 +569,7 @@ test('peso del descuento', t => {
 
 test('el peso del descuento se compara en puntos con los mismos periodos', t => {
   const { sqlite, s } = prepararDB(t);
-  s.venta(1, { cli: '7', fecha: '2026-09-15T12:00:00', estado: 'cancelada', centavos: 500 });
+  s.venta(1, { fecha: '2026-09-15T12:00:00', estado: 'cancelada', centavos: 500 });
   s.venta(1, { fecha: '2026-10-15T12:00:00', centavos: 1000, detalles: [{ art: '7', importe: 1000 }] });
   s.venta(1, { fecha: '2026-11-05T12:00:00', centavos: 9750, detalles: [{ art: '7', importe: 9750, descuento: 250 }] });
   s.venta(1, { cli: '7', fecha: '2026-11-20T12:00:00', centavos: 10000, detalles: [{ art: '7', importe: 10000, descuento: 9000 }] });
@@ -481,7 +579,7 @@ test('el peso del descuento se compara en puntos con los mismos periodos', t => 
   assert.equal(oco.utilidad.descuento_porcentaje, '4.00');
   assert.deepEqual(oco.comparaciones_descuento.anterior, { desde: '2026-11-01', hasta: '2026-11-11', estado: 'comparable',
     referencia_porcentaje: '2.50', cambio_puntos: '1.50' });
-  assert.deepEqual(oco.comparaciones_descuento.anual, { desde: '2025-12-01', hasta: '2025-12-11', estado: 'sin_historia',
+  assert.deepEqual(oco.comparaciones_descuento.anual, { desde: '2025-12-01', hasta: '2025-12-11', estado: 'sin_referencia',
     referencia_porcentaje: null, cambio_puntos: null });
   assert.deepEqual(r.total.comparaciones_descuento.anterior, oco.comparaciones_descuento.anterior);
   // Mes cerrado: noviembre completo (9250 / 29000 = 31.90 %) contra octubre sin descuento.
@@ -489,7 +587,8 @@ test('el peso del descuento se compara en puntos con los mismos periodos', t => 
   assert.deepEqual([nov.comparaciones_descuento.anterior.estado, nov.comparaciones_descuento.anterior.referencia_porcentaje,
     nov.comparaciones_descuento.anterior.cambio_puntos], ['comparable', '0.00', '31.90']);
   // Referencia con historia pero sin ventas: sin_referencia y sin cambio. Tienda sin datos: sin_datos.
-  s.venta(2, { cli: '7', fecha: '2026-10-20T12:00:00', estado: 'cancelada', centavos: 500 });
+  s.venta(2, { fecha: '2026-10-20T12:00:00', estado: 'cancelada', centavos: 500 });
+  recepcion(sqlite, 2, '2026-12-10T16:00:00Z');
   s.venta(2, { cli: '7', fecha: '2026-12-02T12:00:00', centavos: 5000, detalles: [{ art: '7', importe: 5000 }] });
   s.tienda(7);
   const dic = mesDe(sqlite, '2026-12');
