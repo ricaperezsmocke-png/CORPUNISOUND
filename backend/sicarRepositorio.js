@@ -5,6 +5,7 @@ const { observarExistencias } = require('./resurtido/existenciaDiaria');
 const { migrarVentaEnLinea } = require('./ventaEnLinea/migracion');
 const { observarFuentes } = require('./ventaEnLinea/observacion');
 const { migrarInventario, crearRepositorioInventario } = require('./sicarInventarioRepositorio');
+const { migrarCostosVentas } = require('./sicarVentasCostos');
 
 class ErrorSicar extends Error {
   constructor(codigo, mensaje, siguienteSecuencia) {
@@ -637,6 +638,7 @@ function crearRepositorioSicar(sqlite, { clientesNativos, alGuardarCompras } = {
     migrarVentaEnLinea(sqlite);
     // Inventario a costo (plan 2026-12-04): tablas hermanas, aditivas e idempotentes; no cambian sicar_esquema.
     migrarInventario(sqlite);
+    migrarCostosVentas(sqlite);
     // Recorrido completo: siembra la foto la primera vez y detecta cambios que no pasaron por un lote (restauración).
     observarFuentes(sqlite);
   })();

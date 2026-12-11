@@ -1153,8 +1153,9 @@ const filasDe = (f, tabla) => f.sqlite.prepare(`SELECT * FROM ${tabla} ORDER BY 
 
 test('inventario: TABLAS conserva el prefijo de 71 (página E2) y agrega las cinco nuevas al final', () => {
   const { TABLAS } = api();
-  assert.equal(TABLAS.length, 76);
-  assert.deepEqual(TABLAS.slice(71), INVENTARIO);
+  assert.equal(TABLAS.length, 77);
+  assert.deepEqual(TABLAS.slice(71, 76), INVENTARIO);
+  assert.deepEqual(TABLAS.slice(76), ['sicar_ventas_costos']);
   assert.equal(TABLAS[66], 'venta_web_bitacora');
   assert.equal(TABLAS[70], 'venta_web_ps_avisos');
 });
@@ -1279,3 +1280,68 @@ test('inventario: datos de la página sin inventario usan la generación de 71 t
   const m = await s.crearSnapshotSicar(f.repo, f.drive, { DB: f.DB, llave: LLAVE });
   assert.equal(Object.keys(m.conteos).length, 71);
 });
+
+function sembrarCostoVenta(f, costo = '11600') {
+  assert.ok(f.sqlite.prepare("SELECT 1 FROM sqlite_master WHERE name='sicar_ventas_costos'").get(), 'Falta la tabla de costos de ventas');
+  f.sqlite.exec('INSERT OR IGNORE INTO sicar_tiendas(sucursal_id) VALUES (1)');
+  f.sqlite.prepare(`INSERT INTO sicar_ventas_costos
+    (sucursal_id,ven_id,art_id,costo_unitario_centavos,fuente,criterio,costo_capturado_en,congelado_en,motivo)
+    VALUES (1,'456','9007199254740993',?,'promedio','sicar4-sin-iva-v1','2026-12-10T18:00:00Z','2026-12-10T18:01:00Z',NULL)`).run(costo);
+}
+
+test('T1: TABLAS conserva las 76 anteriores y agrega costos de ventas al final', () => {
+  const { TABLAS } = api();
+  assert.equal(TABLAS.length, 77);
+  assert.deepEqual(TABLAS.slice(71, 76), INVENTARIO);
+  assert.deepEqual(TABLAS.slice(76), ['sicar_ventas_costos']);
+});
+
+for (const bandeja of [false, true]) {
+  test(`T1: copia 76 restaura sobre 77 (bandeja=${bandeja})`, async t => {
+    const f = preparar(t), g = preparar(t), s = api();
+    if (bandeja) for (const db of [f, g]) require('./centroLeads/persistencia').inicializarPersistenciaCentroLeads(db.sqlite);
+    sembrar(f);
+    sembrarInventario(f);
+    // Sin congelados, el escritor conserva la generación auténtica de inventario: no se altera el manifiesto ni sus trozos.
+    const m = await s.crearSnapshotSicar(f.repo, f.drive, { DB: f.DB, llave: LLAVE });
+    assert.equal(Object.keys(m.conteos).length, bandeja ? 97 : 76);
+    assert.equal(Object.hasOwn(m.conteos, 'sicar_ventas_costos'), false);
+    sembrarInventario(g);
+    g.sqlite.exec("UPDATE sicar_inventario_costos SET pre_compra_prom='999'");
+    sembrarCostoVenta(g, '99900');
+    s.configurarContexto(g.repo, { DB: g.DB, llave: LLAVE });
+    const p = await s.prepararRestauracionSicar(g.repo, f.drive, m);
+    try { p.aplicar(); } finally { p.liberar(); }
+    assert.deepEqual(filasDe(g, 'sicar_ventas_costos'), []);
+    for (const tabla of ['sicar_ventas', 'sicar_detalles', ...INVENTARIO]) assert.deepEqual(filasDe(g, tabla), filasDe(f, tabla), tabla);
+    assert.deepEqual(g.sqlite.pragma('foreign_key_check'), []);
+    assert.deepEqual(g.sqlite.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'preparacion_%'").all(), []);
+  });
+
+  test(`T1: copia 77 conserva congelados y motivos (bandeja=${bandeja})`, async t => {
+    const f = preparar(t), g = preparar(t), s = api();
+    if (bandeja) for (const db of [f, g]) require('./centroLeads/persistencia').inicializarPersistenciaCentroLeads(db.sqlite);
+    sembrarCostoVenta(f);
+    assert.equal(s.tieneDatosSicar(f.repo), true);
+    const soloCosto = await s.crearSnapshotSicar(f.repo, f.drive, { DB: f.DB, llave: LLAVE });
+    assert.equal(Object.keys(soloCosto.conteos).length, bandeja ? 98 : 77);
+    assert.equal(soloCosto.conteos.sicar_inventario_costos, 0);
+    assert.equal(soloCosto.conteos.sicar_ventas_costos, 1);
+    f.sqlite.exec(`INSERT INTO sicar_ventas_costos(sucursal_id,ven_id,art_id,motivo,costo_capturado_en)
+      VALUES (1,'456','8','iva_pendiente','2026-12-10T18:00:00Z')`);
+    const m = await s.crearSnapshotSicar(f.repo, f.drive, { DB: f.DB, llave: LLAVE });
+    assert.equal(m.version_esquema, 2);
+    sembrarCostoVenta(g, '99900');
+    s.configurarContexto(g.repo, { DB: g.DB, llave: LLAVE });
+    const alterado = structuredClone(m);
+    alterado.trozos.find(c => c.tabla === 'sicar_ventas_costos').hash = '0'.repeat(64);
+    const antes = Object.fromEntries(s.TABLAS.map(tabla => [tabla, filasDe(g, tabla)]));
+    await assert.rejects(s.prepararRestauracionSicar(g.repo, f.drive, alterado), /hash/);
+    for (const tabla of s.TABLAS) assert.deepEqual(filasDe(g, tabla), antes[tabla], tabla);
+    assert.deepEqual(g.sqlite.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'preparacion_%'").all(), []);
+    const p = await s.prepararRestauracionSicar(g.repo, f.drive, m);
+    try { p.aplicar(); } finally { p.liberar(); }
+    assert.deepEqual(filasDe(g, 'sicar_ventas_costos'), filasDe(f, 'sicar_ventas_costos'));
+    assert.deepEqual(g.sqlite.pragma('foreign_key_check'), []);
+  });
+}

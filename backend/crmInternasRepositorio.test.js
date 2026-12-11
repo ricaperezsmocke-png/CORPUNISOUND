@@ -45,7 +45,7 @@ test('fallo al escribir historial revierte la marca SICAR', t => {
 for (const generacion of [10, 12, 14]) {
   test(`restaura respaldo de ${generacion} tablas y sustituye marcas e historial`, async t => {
     const { sqlite, repo } = preparar(t, true);
-    assert.equal(respaldo.TABLAS.length, 76); // 71 + las cinco del inventario a costo (plan 2026-12-04)
+    assert.equal(respaldo.TABLAS.length, 77); // 71 + cinco del inventario a costo + costos de ventas (plan 2026-12-10)
     const archivos = new Map();
     const drive = {
       asegurarCarpetaRespaldos: async () => 'carpeta',

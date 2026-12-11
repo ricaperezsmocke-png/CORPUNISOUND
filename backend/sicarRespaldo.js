@@ -3,9 +3,10 @@ const fs = require('node:fs');
 const crypto = require('node:crypto');
 const { empaquetar, desempaquetar } = require('./respaldoCifrado');
 const { TABLAS_INVENTARIO } = require('./sicarInventarioRepositorio');
+const { TABLAS_COSTOS_VENTAS } = require('./sicarVentasCostos');
 
 // Orden de dependencias: permite validar también las claves foráneas en preparación.
-const TABLAS = Object.freeze(['sicar_esquema', 'sicar_tiendas', 'sicar_llaves', 'sicar_clientes',
+const TABLAS_76 = Object.freeze(['sicar_esquema', 'sicar_tiendas', 'sicar_llaves', 'sicar_clientes',
   'sicar_vinculos', 'sicar_decisiones', 'sicar_ventas', 'sicar_detalles', 'sicar_envios', 'sicar_intentos',
   'sicar_estados', 'sicar_estados_historial', 'sicar_internas', 'sicar_internas_historial', 'sicar_articulos',
   'sicar_proveedores', 'sicar_existencias', 'sicar_cortes', 'sicar_cortes_pagos', 'sicar_cortes_cobros',
@@ -27,6 +28,8 @@ const TABLAS = Object.freeze(['sicar_esquema', 'sicar_tiendas', 'sicar_llaves', 
   'venta_web_ps_categorias', 'venta_web_ps_productos', 'venta_web_ps_escrituras', 'venta_web_ps_avisos',
   // Inventario a costo del Tablero del Negocio (plan 2026-12-04): costos, confirmaciones, versiones, fotos y cierres.
   ...TABLAS_INVENTARIO]);
+// Conserva intacta la generación de inventario; los congelados no dependen de detalles ni del costo actual.
+const TABLAS = Object.freeze([...TABLAS_76, ...TABLAS_COSTOS_VENTAS]);
 // Bandeja de clientes (spec 2026-10-18 §4.7): sus tablas viajan en la misma copia y se restauran en la misma transacción
 // que los datos del negocio, porque sus cliente_id apuntan a clientes del JSON. Solo si la base ya las tiene.
 const TABLAS_LEADS = Object.freeze(['centro_leads_schema_version', 'lead_fuentes', 'lead_contenidos', 'lead_eventos_externos',
@@ -76,7 +79,8 @@ const GENERACIONES = Object.freeze([Object.freeze(TABLAS.slice(0, 10)), Object.f
   TABLAS_50, Object.freeze([...TABLAS_50, ...TABLAS_LEADS]),
   TABLAS_58, Object.freeze([...TABLAS_58, ...TABLAS_LEADS]),
   TABLAS_67, Object.freeze([...TABLAS_67, ...TABLAS_LEADS]),
-  TABLAS_71, Object.freeze([...TABLAS_71, ...TABLAS_LEADS]), TABLAS, TODAS]);
+  TABLAS_71, Object.freeze([...TABLAS_71, ...TABLAS_LEADS]),
+  TABLAS_76, Object.freeze([...TABLAS_76, ...TABLAS_LEADS]), TABLAS, TODAS]);
 const CON_BANDEJA = new Set(GENERACIONES.filter(tablas => tablas.includes(TABLAS_LEADS[0])));
 const MAX_TROZO = 2 * 1024 * 1024;
 // Margen para cabecera, gzip y cifrado, incluso con datos que no comprimen.
@@ -117,7 +121,7 @@ const traeVentaWeb = manifiesto => Object.hasOwn(manifiesto?.conteos || {}, 'ven
 function tieneDatosSicar(repo) {
   const sqlite = repo.conexionParaRespaldo();
   const hay = tabla => !!sqlite.prepare(`SELECT 1 FROM ${tabla} LIMIT 1`).get();
-  return TABLAS_58.slice(1).some(hay) || hayDatosVentaWeb(sqlite) || TABLAS_INVENTARIO.some(hay)
+  return TABLAS_58.slice(1).some(hay) || hayDatosVentaWeb(sqlite) || TABLAS_INVENTARIO.some(hay) || TABLAS_COSTOS_VENTAS.some(hay)
     || (conLeads(sqlite) && TABLAS_LEADS.slice(1).some(hay));
 }
 
@@ -254,9 +258,9 @@ async function crearSnapshotSicar(repo, drive, contexto) {
     const hayCompras = hayCerradas || TABLAS.slice(30, 34).some(hay);
     const haySeguimiento = TABLAS.slice(35, 44).some(hay);
     const hayResurtido = TABLAS_58.slice(44).some(hay);
-    // Con inventario a costo viaja la generación completa; con datos de la página, la de 71; con solo decisiones del
+    // Con costos de ventas viaja la generación completa; con inventario, la de 76; con datos de la página, la de 71; con decisiones del
     // catálogo (E1), la de 67; sin ellas, la de 58 tablas sigue igual que antes.
-    const base = TABLAS_INVENTARIO.some(hay) ? TABLAS : hayDatosPagina(lector) ? TABLAS_71
+    const base = TABLAS_COSTOS_VENTAS.some(hay) ? TABLAS : TABLAS_INVENTARIO.some(hay) ? TABLAS_76 : hayDatosPagina(lector) ? TABLAS_71
       : hayDatosVentaWeb(lector) ? TABLAS_67 : hayResurtido ? TABLAS_58 : haySeguimiento ? TABLAS_44
       : hayCerradas ? TABLAS_35 : hayCompras ? TABLAS_34 : TABLAS_30;
     tablasFoto = base;
