@@ -53,21 +53,27 @@ const SQL_OBSERVADO = `SELECT EXISTS (SELECT 1 FROM sicar_ventas v
   WHERE v.sucursal_id=@suc AND v.estado='vigente' AND v.fecha_local >= @desde AND v.fecha_local < @hasta AND ${NO_INTERNA('v')})
   OR EXISTS (SELECT 1 FROM sicar_ventas_mostrador
     WHERE sucursal_id=@suc AND estado='vigente' AND fecha_local >= @desde AND fecha_local < @hasta) AS hay`;
-const SQL_PRIMERA = `SELECT MIN(f) AS primera FROM (SELECT MIN(fecha_local) AS f FROM sicar_ventas WHERE sucursal_id=@suc
-  UNION ALL SELECT MIN(fecha_local) FROM sicar_ventas_mostrador WHERE sucursal_id=@suc)`;
+const SQL_PRIMERA = `SELECT MIN(f) AS primera, MAX(primera_mostrador) AS primera_mostrador FROM (
+  SELECT MIN(v.fecha_local) AS f, NULL AS primera_mostrador FROM sicar_ventas v
+    WHERE v.sucursal_id=@suc AND v.estado='vigente' AND ${NO_INTERNA('v')}
+  UNION ALL SELECT MIN(CASE WHEN estado='vigente' THEN fecha_local END), MIN(fecha_local)
+    FROM sicar_ventas_mostrador WHERE sucursal_id=@suc)`;
 
 function contextoTienda(sqlite, sucursalId, ahora) {
-  const primeraFecha = sqlite.prepare(SQL_PRIMERA).get({ suc: sucursalId }).primera ?? null;
-  const primeraMostrador = sqlite.prepare('SELECT MIN(fecha_local) AS primera FROM sicar_ventas_mostrador WHERE sucursal_id=?')
-    .get(sucursalId).primera ?? null;
+  const primeras = sqlite.prepare(SQL_PRIMERA).get({ suc: sucursalId });
+  const primeraFecha = primeras.primera ?? null;
+  // El mostrador se carga por meses completos (el agente arranca el 1 de enero de 2025): cuenta desde el día 1 del mes
+  // de su primera venta, no desde su hora, para no perder el mes en que empieza.
+  const primeraMostrador = primeras.primera_mostrador ? `${String(primeras.primera_mostrador).slice(0, 7)}-01T00:00:00` : null;
   const agente = sqlite.prepare('SELECT ultima_recepcion FROM sicar_tiendas WHERE sucursal_id=?').get(sucursalId);
   return { primeraFecha, primeraMostrador, agente, ahora };
 }
 
-function esCeroReal({ desde, hasta }, { primeraFecha, agente, ahora }) {
+function esCeroReal({ desde, hasta }, { primeraFecha, primeraMostrador, agente, ahora }) {
   if (!agente || primeraFecha === null || !(primeraFecha < `${desde}T00:00:00`)) return false;
+  if (primeraMostrador === null || primeraMostrador > `${desde}T00:00:00`) return false;
   const recepcion = agente.ultima_recepcion ? new Date(agente.ultima_recepcion) : null;
-  if (!recepcion || !Number.isFinite(recepcion.getTime())) return false;
+  if (!recepcion || !Number.isFinite(recepcion.getTime()) || recepcion > ahora) return false;
   const hoy = fechaLocal(ahora);
   if (desde <= hoy && hoy < hasta) {
     const edad = ahora.getTime() - recepcion.getTime();
@@ -77,8 +83,8 @@ function esCeroReal({ desde, hasta }, { primeraFecha, agente, ahora }) {
   return hasta <= hoy && fechaLocal(recepcion) >= hasta;
 }
 
-const sinMostradorCargado = (periodo, venta, contexto) => !venta.ceroReal
-  && (contexto.primeraMostrador === null || `${periodo.desde}T00:00:00` < contexto.primeraMostrador);
+const sinMostradorCargado = (periodo, contexto) =>
+  contexto.primeraMostrador === null || `${periodo.desde}T00:00:00` < contexto.primeraMostrador;
 
 // Misma certificación de cero para mes oficial, tramos de comparación y serie.
 function ventaDelPeriodo(sqlite, sucursalId, { desde, hasta }, contexto) {
@@ -145,10 +151,10 @@ function resumirTienda(sqlite, sucursal, periodos, ahora) {
   for (const clave of ['anterior', 'anual']) {
     const periodo = periodos[clave];
     let estado = estadoComparacion({ actualObservado: actual.observado, primeraFecha, referencia: periodo });
-    const ref = ventaDelPeriodo(sqlite, id, periodo, contexto);
-    if (actual.observado && (sinMostradorCargado(periodos.actual, actual, contexto) || sinMostradorCargado(periodo, ref, contexto))) {
+    if (!estado && (sinMostradorCargado(periodos.actual, contexto) || sinMostradorCargado(periodo, contexto))) {
       estado = 'sin_referencia';
     }
+    const ref = estado ? null : ventaDelPeriodo(sqlite, id, periodo, contexto);
     if (!estado && !ref.observado) estado = 'sin_datos';
     const refVenta = estado ? null : ref.venta;
     const refNumero = estado ? null : ref.numero;
@@ -433,7 +439,7 @@ function consultarSerieVentas(sqlite, { desde, hasta, ahora, sucursales }) {
     return { sucursal_id: t.sucursal_id, puntos: meses.map(mes => {
       const periodo = rangoDelMes(mes);
       const p = ventaDelPeriodo(sqlite, t.sucursal_id, periodo, contexto);
-      const estado = sinMostradorCargado(periodo, p, contexto) ? 'sin_mostrador' : !p.observado ? 'sin_datos' : 'con_datos';
+      const estado = sinMostradorCargado(periodo, contexto) ? 'sin_mostrador' : !p.observado ? 'sin_datos' : 'con_datos';
       return { mes, venta_centavos: texto(p.venta), estado, parcial: mes === actual };
     }) };
   });
