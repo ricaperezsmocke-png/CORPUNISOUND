@@ -5,6 +5,7 @@ const { observarExistencias } = require('./resurtido/existenciaDiaria');
 const { migrarVentaEnLinea } = require('./ventaEnLinea/migracion');
 const { observarFuentes } = require('./ventaEnLinea/observacion');
 const { migrarInventario, crearRepositorioInventario } = require('./sicarInventarioRepositorio');
+const { migrarCostosVentas, crearRepositorioCostosVentas, evaluarVentasExistentes } = require('./sicarVentasCostos');
 
 class ErrorSicar extends Error {
   constructor(codigo, mensaje, siguienteSecuencia) {
@@ -567,7 +568,7 @@ const MAX_INTENTOS_POR_TIENDA = 5000;
 const MARGEN_RELOJ_MS = 2 * 60000;
 const DIAS_RETENCION_INTENTOS = 30;
 
-function crearRepositorioSicar(sqlite, { clientesNativos, alGuardarCompras } = {}) {
+function crearRepositorioSicar(sqlite, { clientesNativos, alGuardarCompras, reloj = () => new Date() } = {}) {
   sqlite.pragma('foreign_keys = ON');
   if (sqlite.pragma('foreign_keys', { simple: true }) !== 1) {
     throw new ErrorSicar('FK_DESACTIVADAS', 'No se pudieron activar las claves foráneas.');
@@ -637,11 +638,17 @@ function crearRepositorioSicar(sqlite, { clientesNativos, alGuardarCompras } = {
     migrarVentaEnLinea(sqlite);
     // Inventario a costo (plan 2026-12-04): tablas hermanas, aditivas e idempotentes; no cambian sicar_esquema.
     migrarInventario(sqlite);
+    migrarCostosVentas(sqlite);
     // Recorrido completo: siembra la foto la primera vez y detecta cambios que no pasaron por un lote (restauración).
     observarFuentes(sqlite);
   })();
+  // Ventas recientes ya guardadas que aún no tienen fila de costo (base anterior o restauración): una sola vez por llave,
+  // en su propia transacción. Si falla, se revierte completo y el sistema arranca igual: la siguiente apertura lo completa.
+  try { evaluarVentasExistentes(sqlite, { ahora: reloj() }); }
+  catch (e) { console.error('SICAR_COSTOS_ARRANQUE_FALLO', e.message); }
   const sentencias = prepararEscrituras(sqlite);
   const inventario = crearRepositorioInventario(sqlite);
+  const costosVentas = crearRepositorioCostosVentas(sqlite);
   const leerEstado = sqlite.prepare('SELECT siguiente_secuencia, ultima_recepcion FROM sicar_tiendas WHERE sucursal_id=?');
   const leerEnvio = sqlite.prepare('SELECT hash, respuesta FROM sicar_envios WHERE sucursal_id=? AND batch_id=?');
 
@@ -692,27 +699,6 @@ function crearRepositorioSicar(sqlite, { clientesNativos, alGuardarCompras } = {
       const { resolverVinculosSicar } = require('./sicarVinculos');
       resolverVinculosSicar(repositorio, clientesNativos(), identidades);
     }
-    const actualizadoMostrador = new Date().toISOString();
-    // Mostrador va antes que las ventas: si el mismo lote trae la venta con cliente, esa gana y la fila de mostrador se borra.
-    // Las ventas que este mismo lote deja excluidas (ya no son de un cliente real) no bloquean a su fila de mostrador.
-    const seExcluyen = new Set(lote.ventas.filter(v => v.estado === 'excluida' || (v.cli_id != null
-      && (publicos.has(v.cli_id) || esPublicoSicar({ sucursal_id: sucursalId, cli_id: v.cli_id })))).map(v => v.ven_id));
-    for (const m of lote.mostrador || []) escribirMostrador(sentencias, sucursalId, m, actualizadoMostrador, seExcluyen);
-    for (const venta of lote.ventas) {
-      if (venta.cli_id != null && (publicos.has(venta.cli_id) || esPublicoSicar({ sucursal_id: sucursalId, cli_id: venta.cli_id }))) {
-        descartados.ventas++;
-        descartados.renglones += venta.detalle?.length || 0;
-        // Si ya se había recibido a nombre de alguien, se quita de su ficha; si es nueva, no se guarda nada.
-        escribirVenta(sentencias, sucursalId, { ven_id: venta.ven_id, estado: 'excluida' }, lote.sequence, hash);
-        continue;
-      }
-      if (venta.cli_id !== undefined && ['vigente', 'cancelada'].includes(venta.estado)) {
-        // Una venta nunca cuenta dos veces: guardada con cliente real deja de ser de mostrador (la descartada como publico no).
-        sentencias.borrarDetalleMostrador.run(sucursalId, venta.ven_id);
-        sentencias.borrarMostrador.run(sucursalId, venta.ven_id);
-      }
-      escribirVenta(sentencias, sucursalId, venta, lote.sequence, hash);
-    }
     const actualizado_en = new Date().toISOString();
     for (const articulo of lote.articulos || []) {
       sentencias.articulo.run({ sucursal_id: sucursalId, art_id: articulo.art_id,
@@ -735,6 +721,34 @@ function crearRepositorioSicar(sqlite, { clientesNativos, alGuardarCompras } = {
     observarExistencias(sqlite, sucursalId, lote.existencias, actualizado_en);
     // Costo y confirmación de cantidad en la misma transacción: o entra el lote completo o nada.
     const { aviso: avisoInventario } = inventario.aplicarExistencias({ sucursalId, lote, recibidoEn: actualizado_en });
+    const actualizadoMostrador = new Date().toISOString();
+    // Mostrador va antes que las ventas: si el mismo lote trae la venta con cliente, esa gana y la fila de mostrador se borra.
+    // Las ventas que este mismo lote deja excluidas (ya no son de un cliente real) no bloquean a su fila de mostrador.
+    const seExcluyen = new Set(lote.ventas.filter(v => v.estado === 'excluida' || (v.cli_id != null
+      && (publicos.has(v.cli_id) || esPublicoSicar({ sucursal_id: sucursalId, cli_id: v.cli_id })))).map(v => v.ven_id));
+    for (const m of lote.mostrador || []) escribirMostrador(sentencias, sucursalId, m, actualizadoMostrador, seExcluyen);
+    for (const venta of lote.ventas) {
+      if (venta.cli_id != null && (publicos.has(venta.cli_id) || esPublicoSicar({ sucursal_id: sucursalId, cli_id: venta.cli_id }))) {
+        descartados.ventas++;
+        descartados.renglones += venta.detalle?.length || 0;
+        // Si ya se había recibido a nombre de alguien, se quita de su ficha; si es nueva, no se guarda nada.
+        escribirVenta(sentencias, sucursalId, { ven_id: venta.ven_id, estado: 'excluida' }, lote.sequence, hash);
+        continue;
+      }
+      if (venta.cli_id !== undefined && ['vigente', 'cancelada'].includes(venta.estado)) {
+        // Una venta nunca cuenta dos veces: guardada con cliente real deja de ser de mostrador (la descartada como publico no).
+        sentencias.borrarDetalleMostrador.run(sucursalId, venta.ven_id);
+        sentencias.borrarMostrador.run(sucursalId, venta.ven_id);
+      }
+      escribirVenta(sentencias, sucursalId, venta, lote.sequence, hash);
+    }
+    // Resolver ambos orígenes antes de congelar: solo cuentan los detalles que quedaron persistidos.
+    const ahoraCostos = new Date(actualizado_en);
+    const ventasAfectadas = new Set([...lote.ventas, ...(lote.mostrador || [])].map(v => v.ven_id));
+    for (const venId of ventasAfectadas) costosVentas.evaluarVenta({ sucursalId, venId, ahora: ahoraCostos });
+    const articulosConCosto = (lote.existencias || [])
+      .filter(e => e.existencia !== null && Object.hasOwn(e, 'costo')).map(e => e.art_id);
+    costosVentas.reintentarArticulos({ sucursalId, artIds: articulosConCosto, ahora: ahoraCostos });
     for (const c of lote.cortes || []) {
       const ids = { sucursal_id: sucursalId, cor_id: c.cor_id };
       sentencias.corte.run({ ...ids, caj_id: c.caj_id, fecha_local: c.fecha_local, usu_id: c.usu_id, actualizado_en,
