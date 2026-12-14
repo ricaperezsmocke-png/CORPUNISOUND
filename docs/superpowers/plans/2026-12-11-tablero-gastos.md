@@ -498,6 +498,12 @@ marcados a mano) y Contador-prueba (`ver_tablero_negocio` + global, sin cerrar).
 - **D-C8** `registrar_gasto_fuera_de_caja` también queda fuera del alta automática (mismo criterio que el cierre).
 - **D-C9** Se agrega un "cierre desfasado" (foto de ids y total) como defensa; no estaba en el despacho.
 
+## APROBADO por Victor 2026-12-14
+
+Plan aprobado completo: D-V1 opción (a) gasto fuera de caja, D-V2 "Pendiente de costos" sin cifra, y las
+decisiones de Claude D-C1 a D-C9 tal como están. Los dos permisos nuevos quedan fuera del alta automática del
+Administrador; Victor los marca a mano.
+
 ## Decisiones para Victor (con recomendación; no bloquean empezar)
 
 - **D-V1 — Gasto fuera de caja que no entra a ningún corte.** Opciones: (a) *recomendada*: camino nuevo con
