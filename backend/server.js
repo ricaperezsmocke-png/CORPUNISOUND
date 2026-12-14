@@ -1581,6 +1581,7 @@ app.get("/api/usuarios", requiereLogin, requierePermiso("administrar_roles", res
 // autorizaba a quien la creó (revisión 2026-10-27, R1).
 const PERMISOS_SOLO_ALTA_GLOBAL = [
   "ver_todas_las_sucursales", "administrar_roles", "autorizar_monedero", "autorizar_cancelaciones",
+  "cerrar_gastos_mes", "registrar_gasto_fuera_de_caja",
 ];
 
 // Alta de personal sin escalada (auditoría de permisos 2026-10, A1). Con alcance

@@ -1,6 +1,6 @@
 const { test } = require("node:test");
 const assert = require("node:assert");
-const { PERMISOS, MODULOS_SISTEMA } = require("./permisosCatalogo");
+const { PERMISOS, MODULOS_SISTEMA, PERMISOS_SIN_ALTA_AUTOMATICA } = require("./permisosCatalogo");
 const { reconciliarRoles } = require("./roles");
 
 // Simula un DB.admin.roles persistido en SQLite ANTES de que existieran
@@ -28,8 +28,35 @@ test("el Administrador persistido recupera TODOS los módulos y permisos actuale
   for (const m of MODULOS_SISTEMA) {
     assert.ok(admin.modulos.includes(m.id), `al Administrador le falta el módulo ${m.id}`);
   }
-  for (const p of PERMISOS) {
+  for (const p of PERMISOS.filter((p) => !PERMISOS_SIN_ALTA_AUTOMATICA.includes(p.clave))) {
     assert.ok(admin.permisos.includes(p.clave), `al Administrador le falta el permiso ${p.clave}`);
+  }
+});
+
+test("reconciliar no agrega permisos sin alta automatica", () => {
+  const DB = rolesLegacyPersistidos();
+  const admin = DB.admin.roles[0];
+  const manuales = ["cerrar_gastos_mes", "registrar_gasto_fuera_de_caja"];
+  admin.permisos = admin.permisos.filter((clave) => !manuales.includes(clave));
+  assert.deepStrictEqual(PERMISOS_SIN_ALTA_AUTOMATICA, manuales);
+  reconciliarRoles(DB);
+  for (const clave of manuales) assert.ok(!admin.permisos.includes(clave));
+  for (const { clave } of PERMISOS.filter((p) => !manuales.includes(p.clave))) {
+    assert.ok(admin.permisos.includes(clave), clave);
+  }
+});
+
+test("reconciliar conserva el permiso si ya lo tenia", () => {
+  for (const clave of ["cerrar_gastos_mes", "registrar_gasto_fuera_de_caja"]) {
+    const DB = rolesLegacyPersistidos();
+    const admin = DB.admin.roles[0];
+    admin.permisos.push(clave);
+    reconciliarRoles(DB);
+    const unaVez = [...admin.permisos];
+    reconciliarRoles(DB);
+    assert.ok(admin.permisos.includes(clave));
+    assert.strictEqual(new Set(admin.permisos).size, admin.permisos.length);
+    assert.deepStrictEqual(admin.permisos, unaVez);
   }
 });
 
