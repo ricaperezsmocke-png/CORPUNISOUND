@@ -749,6 +749,11 @@ if (repoSicar && require.main === module) {
   iniciarFotosInventario({ mantenimiento, capturar: crearCapturador({ repo: () => repoSicar.inventario,
     sucursales: () => DB.pos.sucursales, criterio: CRITERIO_SICAR4 }) });
 }
+// Gastos y cierre de mes del Tablero (plan 2026-12-11): no dependen de SICAR, van antes del 503 del prefijo. Ver tableroGastosRutas.js.
+require("./tableroGastosRutas").registrarRutasTableroGastos(app, { obtenerDB: () => DB, guardar: db => guardar(db), requiereLogin,
+  permisoVer: requierePermiso("ver_tablero_negocio", resolverPermisosDeRol),
+  permisoCerrar: requierePermiso("cerrar_gastos_mes", resolverPermisosDeRol), global: requiereAlcanceGlobal(resolverPermisosDeRol),
+  mantenimiento });
 // Solo Victor y el contador: permiso existente de la Fase 1 y alcance global, ambos del token. Ver tableroInventarioRutas.js.
 if (repoSicar) {
   require("./tableroInventarioRutas").registrarRutasTableroInventario(app, { repo: () => repoSicar.inventario,
@@ -757,7 +762,8 @@ if (repoSicar) {
   // Ventas y utilidad (plan 2026-12-10): mismo permiso y alcance global; lee la conexión SICAR sin escribir. Ver tableroVentasRutas.js.
   require("./tableroVentasRutas").registrarRutasTableroVentas(app, { obtenerSqlite: () => conexionSqlite,
     obtenerSucursales: () => DB.pos.sucursales, requiereLogin,
-    permiso: requierePermiso("ver_tablero_negocio", resolverPermisosDeRol), global: requiereAlcanceGlobal(resolverPermisosDeRol) });
+    permiso: requierePermiso("ver_tablero_negocio", resolverPermisosDeRol), global: requiereAlcanceGlobal(resolverPermisosDeRol),
+    obtenerGastosMes: (mes, ahora) => require("./tableroGastosNeta").consultarGastosMes(DB, { mes, ahora }) });
 } else app.use("/api/tablero-negocio", (req, res) => res.status(503).json({ codigo: "SIN_PERSISTENCIA" }));
 
 // Venta en línea (Entrega 1): catálogo autorizado y precio web. La cuenta de Victor se vincula UNA vez al arrancar,
