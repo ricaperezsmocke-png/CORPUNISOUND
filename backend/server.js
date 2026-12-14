@@ -2443,6 +2443,18 @@ app.get("/api/gastos", requiereLogin, requierePermiso("ver_gastos", resolverPerm
   res.json(listarGastosGasto(DB, { fecha_inicio, fecha_fin, categoria_id, forma_pago, estatus }, alcance));
 });
 
+app.post("/api/gastos/fuera-de-caja", requiereLogin, pantalla("gastos_caja"),
+  requierePermiso("registrar_gasto_fuera_de_caja", resolverPermisosDeRol),
+  requiereAlcanceGlobal(resolverPermisosDeRol), async (req, res) => {
+    try {
+      const gasto = await crearGasto(DB, req.body, req.body.sucursal_id, req.usuarioToken, drive, null,
+        { fueraDeCaja: { fecha: req.body.fecha } });
+      res.json(gasto);
+    } catch (e) {
+      res.status(400).json({ error: e.message });
+    }
+  });
+
 app.post("/api/gastos", requiereLogin, pantalla("gastos_caja"), requierePermiso("registrar_gastos", resolverPermisosDeRol), async (req, res) => {
   try {
     // Marcar un gasto como pagado desde la CAJA FUERTE baja el dinero
