@@ -175,7 +175,7 @@ function App() {
           <EstadoCuenta onVolver={() => setVista("dashboard")} permisos={usuario.permisos} usuario={usuario} pantallas={pantallas} />
         )}
         {vista === "cuentas_banco" && <CuentasBanco permisos={usuario.permisos} />}
-        {vista === "tablero_negocio" && <TableroNegocio />}
+        {vista === "tablero_negocio" && <TableroNegocio permisos={usuario.permisos} />}
         {vista === "roles" && (
           <AdminRoles onVolver={() => setVista("dashboard")} permisos={usuario.permisos} usuario={usuario} />
         )}
