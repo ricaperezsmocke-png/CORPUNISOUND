@@ -33,6 +33,7 @@ const { reconciliarSucursalesCedis } = require("./sucursales");
 const { reconciliarRoles } = require("./roles");
 const { nuevoEstadoTareasVenta } = require("./gerenteVentas");
 const { repararCajas } = require("./cajas");
+const { asegurarCierresGastos } = require("./tableroGastosCierres");
 
 function reconciliarTrasRestaurar(db) {
   // PRIMERO, antes de cualquier reparación que pudiera fallar: corte de sesiones y números de cuenta. El control
@@ -43,6 +44,8 @@ function reconciliarTrasRestaurar(db) {
   db.admin.control_cuentas.generacion_sesiones += 1;
   db.pos.sucursales = reconciliarSucursalesCedis(db.pos.sucursales);
   reconciliarRoles(db);
+  // Los respaldos anteriores al tablero no traen la bitácora de cierres de gastos.
+  asegurarCierresGastos(db);
 
   // Los respaldos anteriores a cuentas bancarias no traen sus listas ni contadores.
   if (db.cuenta_comun) {

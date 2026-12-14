@@ -9,6 +9,50 @@ const { opcionesDeCuenta, crearCuenta } = require("./cuentasBanco");
 const listasCuentas = ["cuentas", "movimientos_cuenta", "saldos_banco", "bitacora_cuentas"];
 const contadoresCuentas = ["ultimo_id_cuenta", "ultimo_id_movimiento_cuenta", "ultimo_id_saldo_banco"];
 
+test('restaurar respaldo sin cierres los completa', () => {
+  const DB = fotoVieja();
+  delete DB.gastos.cierres;
+  delete DB.gastos.ultimo_id_cierre;
+  reconciliarTrasRestaurar(DB);
+  assert.deepStrictEqual(DB.gastos.cierres, []);
+  assert.strictEqual(DB.gastos.ultimo_id_cierre, 0);
+});
+
+test('restaurar conserva cierres existentes e ida y vuelta del respaldo', async () => {
+  const { cerrarGastosMes, reabrirGastosMes } = require('./tableroGastosCierres');
+  const { crearRespaldo, leerRespaldo, nuevoEstadoRespaldos, COLECCIONES_RESPALDADAS } = require('./respaldos');
+  const DB = fotoVieja();
+  DB.respaldos = nuevoEstadoRespaldos();
+  for (const clave of COLECCIONES_RESPALDADAS) if (DB[clave] === undefined) DB[clave] = {};
+  const datos = { sucursal_id: 1, mes: '2026-11', confirmar_sin_gastos: true };
+  const usuario = { id: 9, nombre: 'Victor' };
+  const ahora = new Date('2026-12-11T18:00:00Z');
+  cerrarGastosMes(DB, datos, usuario, ahora);
+  reabrirGastosMes(DB, { ...datos, motivo: 'Faltó la renta' }, usuario, ahora);
+  const antes = JSON.stringify(DB.gastos);
+  const lista = DB.gastos.cierres;
+  reconciliarTrasRestaurar(DB);
+  assert.strictEqual(DB.gastos.cierres, lista);
+  assert.strictEqual(JSON.stringify(DB.gastos), antes);
+  let contenido;
+  const drive = {
+    asegurarCarpetaRespaldos: async () => 'carpeta-local',
+    subirArchivoADrive: async (_db, args) => {
+      contenido = args.contenidoBuffer;
+      return { id: 'copia-local', webViewLink: 'local' };
+    },
+    descargarArchivoDeDrive: async () => contenido,
+    eliminarArchivoDeDrive: async () => {},
+  };
+  const llave = Buffer.alloc(32, 1);
+  const copia = await crearRespaldo(DB, drive, { tipo: 'dia', llave });
+  const { foto } = await leerRespaldo(DB, drive, copia.id, llave);
+  const restaurada = reconciliarTrasRestaurar(foto.datos).db;
+  assert.strictEqual(JSON.stringify(restaurada.gastos), antes);
+  assert.strictEqual(restaurada.gastos.cierres.length, 2);
+  assert.strictEqual(restaurada.gastos.ultimo_id_cierre, 2);
+});
+
 test("restaurar cuentas ausentes o inválidas permite listar y crear sin reiniciar", () => {
   for (const valor of [undefined, null, "inválido", {}]) {
     const DB = fotoVieja();

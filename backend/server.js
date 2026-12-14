@@ -353,6 +353,8 @@ const DB = {
     categorias: [],
     gasto_movimientos: [],
     ultimo_id: 0,
+    cierres: [],
+    ultimo_id_cierre: 0,
   },
   cuenta_comun: {
     depositos: [],
