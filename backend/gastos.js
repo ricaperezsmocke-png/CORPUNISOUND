@@ -19,6 +19,7 @@ const { esDeLaEraSellada } = require("./corteEpoca");
 const { fechaLocal } = require("./fechas");
 const { resolverCajaDeSucursal } = require("./cajas");
 const { exigirImporte } = require("./importes");
+const { mesCerrado } = require("./tableroGastosCierres");
 
 const FORMAS_PAGO_GASTO = ["EFECTIVO", "TRANSFERENCIA", "TARJETA"];
 const ORIGENES_GASTO = ["CAJON", "CAJA_FUERTE"];
@@ -72,6 +73,15 @@ function buscarConGuardia(DB, id, alcance) {
   return gasto;
 }
 
+function exigirMesAbierto(DB, sucursalId, fecha) {
+  if (!mesCerrado(DB, sucursalId, fecha)) return;
+  const tienda = DB.pos.sucursales.find(s => Number(s.id) === Number(sucursalId));
+  throw new Error(
+    `Los gastos de ${fecha.slice(0, 7)} de ${tienda?.nombre || sucursalId} ya están cerrados. `
+    + "Pide que se reabra el mes (con motivo) antes de registrar o cancelar."
+  );
+}
+
 /**
  * Crea un gasto. El comprobante es OBLIGATORIO: se sube a Drive ANTES de
  * tocar DB, para que una falla de Drive no deje un gasto sin respaldo ni un
@@ -119,6 +129,9 @@ async function crearGasto(DB, datos, sucursalId, usuario, drive, cajaId) {
   }
   const sucursal = DB.pos.sucursales.find((s) => s.id === sucursal_id) || { id: sucursal_id };
   const caja = resolverCajaDeSucursal(DB, sucursal_id, cajaId);
+  const ahora = new Date().toISOString();
+  const fecha = fechaLocal(ahora);
+  exigirMesAbierto(DB, sucursal_id, fecha);
 
   // Reserva el id/folio de forma SÍNCRONA, antes de cualquier `await`: es lo
   // único que evita que dos capturas casi simultáneas (de sucursales
@@ -138,11 +151,10 @@ async function crearGasto(DB, datos, sucursalId, usuario, drive, cajaId) {
     throw new Error("Drive no confirmó la subida del comprobante — inténtalo de nuevo");
   }
 
-  const ahora = new Date().toISOString();
   const gasto = {
     id: nuevoId,
     folio,
-    fecha: fechaLocal(ahora),
+    fecha,
     fecha_hora: ahora,
     sucursal_id,
     caja_id: caja?.id ?? null,
@@ -177,6 +189,7 @@ function cancelarGasto(DB, id, motivo, usuario, alcance) {
   const limpio = (motivo || "").trim();
   if (!limpio) throw new Error("Escribe el motivo de la cancelación");
 
+  exigirMesAbierto(DB, gasto.sucursal_id, gasto.fecha);
   gasto.estatus = "cancelado";
   gasto.motivo_cancelacion = limpio;
   pushMovimiento(DB, gasto, "cancelacion", `Cancelado: ${limpio}`, usuario);
