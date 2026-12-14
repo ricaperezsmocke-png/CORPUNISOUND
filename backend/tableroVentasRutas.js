@@ -7,6 +7,7 @@
  */
 const { consultarVentasMes, consultarSerieVentas, moverMes } = require('./tableroVentas');
 const { fechaLocal } = require('./fechas');
+const { agregarUtilidadNeta, agregarUtilidadNetaSinGastos } = require('./tableroGastosNeta');
 
 const MAX_MESES = 24;
 const MESES_POR_DEFECTO = 12;
@@ -16,7 +17,9 @@ const mesValido = valor => typeof valor === 'string' && MES.test(valor);
 const contarMeses = (desde, hasta) => (Number(hasta.slice(0, 4)) - Number(desde.slice(0, 4))) * 12
   + Number(hasta.slice(5, 7)) - Number(desde.slice(5, 7)) + 1;
 
-function registrarRutasTableroVentas(app, { obtenerSqlite, obtenerSucursales, requiereLogin, permiso, global, reloj = () => new Date() }) {
+// obtenerGastosMes(mes, ahora) es opcional: si viene, /ventas agrega gastos y utilidad neta; si no, responde igual que antes.
+function registrarRutasTableroVentas(app, { obtenerSqlite, obtenerSucursales, requiereLogin, permiso, global, reloj = () => new Date(),
+  obtenerGastosMes }) {
   const sucursales = () => (obtenerSucursales() || []).map(s => ({ id: Number(s.id), nombre: s.nombre ?? null }));
   const responder = fn => (req, res) => {
     res.set('Cache-Control', 'no-store');
@@ -34,7 +37,17 @@ function registrarRutasTableroVentas(app, { obtenerSqlite, obtenerSucursales, re
     const ahora = reloj();
     const mes = Object.hasOwn(req.query, 'mes') ? req.query.mes : fechaLocal(ahora).slice(0, 7);
     if (!mesValido(mes)) return res.status(400).json({ error: 'Indica el mes como AAAA-MM.' });
-    res.json(consultarVentasMes(sqlite, { mes, ahora, sucursales: sucursales() }));
+    const ventas = consultarVentasMes(sqlite, { mes, ahora, sucursales: sucursales() });
+    if (!obtenerGastosMes) return res.json(ventas);
+    let gastos;
+    try {
+      gastos = obtenerGastosMes(mes, ahora);
+    } catch (e) {
+      // Un gasto mal capturado no debe tumbar las ventas: se muestran y la neta queda pendiente_gastos.
+      console.error('TABLERO_GASTOS_FALLO', e.message);
+      return res.json(agregarUtilidadNetaSinGastos(ventas, `No se pudieron leer los gastos del mes: ${e.message}`));
+    }
+    res.json(agregarUtilidadNeta(ventas, gastos));
   }));
 
   app.get('/api/tablero-negocio/ventas/serie', requiereLogin, permiso, global, responder((req, res, sqlite) => {

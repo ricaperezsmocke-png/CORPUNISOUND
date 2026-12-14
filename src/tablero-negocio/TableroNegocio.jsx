@@ -49,7 +49,7 @@ function CajaError({ texto, onReintentar }) {
   );
 }
 
-export default function TableroNegocio() {
+export default function TableroNegocio({ permisos }) {
   const [resumen, setResumen] = useState(null);
   const [errorResumen, setErrorResumen] = useState(null);
   const [cargando, setCargando] = useState(true);
@@ -142,7 +142,7 @@ export default function TableroNegocio() {
 
   return (
     <div className="w-full min-w-0 p-3 sm:p-4 space-y-4 text-slate-800 text-sm">
-      <VentasUtilidad onDenegado={negar} />
+      <VentasUtilidad onDenegado={negar} permisos={permisos} />
 
       <section className={seccionCls} aria-labelledby="titulo-inventario">
         <div className="flex flex-wrap items-start justify-between gap-2">
@@ -193,7 +193,6 @@ export default function TableroNegocio() {
         {!cargandoHistorial && historial && <HistorialInventario historial={historial} />}
       </section>
 
-      <p className="text-xs text-slate-400 text-center">Gastos: siguiente fase.</p>
     </div>
   );
 }

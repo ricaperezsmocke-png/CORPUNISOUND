@@ -6,6 +6,10 @@ import { hoyLocal, haceDiasLocal } from "./fechas";
 import { comprimirImagen } from "./comprimirImagen";
 import ModalConfirmar from "./ModalConfirmar";
 import ModalPedirTexto from "./ModalPedirTexto";
+import GastoFueraDeCajaModal from "./GastoFueraDeCajaModal.jsx";
+import {
+  filtrarGastosPorOrigen, etiquetaOrigenGasto, puedeCorregirOrigen, puedeCon, puedeCancelarFueraDeCaja,
+} from "./tablero-negocio/utilGastos";
 
 const inputCls = "neu-campo w-full rounded-lg px-2.5 py-1.5 text-sm";
 const FORMAS_PAGO = ["EFECTIVO", "TRANSFERENCIA", "TARJETA"];
@@ -74,6 +78,8 @@ function AyudaCategorias({ arbol, onElegir, onCerrar }) {
 
 export default function Gastos({ onVolver, permisos, usuario }) {
   const puede = (clave) => !permisos || permisos.includes(clave);
+  // Permiso nuevo y de alcance global: falla cerrando, sin lista de permisos no hay botón.
+  const puedeFueraDeCaja = puedeCon(permisos, "registrar_gasto_fuera_de_caja");
 
   // El backend registra el gasto SIEMPRE en la sucursal del token, nunca en la
   // que dice el encabezado (defensa a propósito: nadie puede cargarle un gasto
@@ -98,7 +104,8 @@ export default function Gastos({ onVolver, permisos, usuario }) {
   const [fechaFinal, setFechaFinal] = useState(hoyLocal());
   const [filtroEstatus, setFiltroEstatus] = useState("activo");
   const [filtroOrigen, setFiltroOrigen] = useState("");
-  const [modal, setModal] = useState(null);      // null | "nuevo" | "cancelar" | "historial" | "origen"
+  const [modal, setModal] = useState(null);      // null | "nuevo" | "fuera_de_caja" | "cancelar" | "historial" | "origen"
+  const [categoriaFueraDeCaja, setCategoriaFueraDeCaja] = useState(null);
   const [seleccionado, setSeleccionado] = useState(null);
   const [ayudaAbierta, setAyudaAbierta] = useState(false);
   const [aviso, setAviso] = useState(null);
@@ -189,13 +196,10 @@ export default function Gastos({ onVolver, permisos, usuario }) {
   }, [categorias]);
 
   // El filtro sigue la columna Origen: solo el efectivo sale del cajón o del
-  // resguardo; los gastos históricos sin origen cuentan como del cajón.
-  const gastosVisibles = useMemo(
-    () => filtroOrigen
-      ? gastos.filter((g) => g.forma_pago === "EFECTIVO" && (g.origen || "CAJON") === filtroOrigen)
-      : gastos,
-    [gastos, filtroOrigen]
-  );
+  // resguardo; los gastos históricos sin origen cuentan como del cajón. Un gasto
+  // fuera de caja nunca cuenta como del cajón (no salió de ningún cajón de hoy):
+  // tiene su propio filtro y no suma al total de «Cajón».
+  const gastosVisibles = useMemo(() => filtrarGastosPorOrigen(gastos, filtroOrigen), [gastos, filtroOrigen]);
   const totalPeriodo = useMemo(
     () => gastosVisibles.filter((g) => g.estatus === "activo").reduce((a, g) => a + g.monto, 0),
     [gastosVisibles]
@@ -384,8 +388,16 @@ export default function Gastos({ onVolver, permisos, usuario }) {
                 <option value="">Todos</option>
                 <option value="CAJON">Cajón</option>
                 <option value="CAJA_FUERTE">Caja fuerte</option>
+                <option value="FUERA_DE_CAJA">Fuera de caja</option>
               </select>
             </div>
+            {puedeFueraDeCaja && (
+              <button type="button" onClick={() => { setCategoriaFueraDeCaja(null); setModal("fuera_de_caja"); }}
+                title="Renta, nómina o pagos de meses pasados que no salieron del cajón de hoy"
+                className={`${puede("registrar_gastos") ? "" : "ml-auto "}flex items-center gap-1.5 neu-boton rounded px-3 py-1.5 text-sm text-slate-700`}>
+                <Plus size={16} /> Gasto fuera de caja
+              </button>
+            )}
             {puede("registrar_gastos") && (
               <button type="button" onClick={abrirNuevo} disabled={fueraDeSuSucursal} title={fueraDeSuSucursal ? MOTIVO_FUERA : "Registrar gasto"}
                 className="ml-auto flex items-center gap-1.5 bg-[#1a7fe8] text-white rounded px-3 py-1.5 text-sm hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed">
@@ -429,6 +441,9 @@ export default function Gastos({ onVolver, permisos, usuario }) {
                       {g.estatus === "cancelado" && (
                         <span className="ml-1.5 text-[10px] bg-slate-200 text-slate-600 rounded px-1.5 py-0.5">Cancelado</span>
                       )}
+                      {g.fuera_de_corte === true && (
+                        <span className="ml-1.5 text-[10px] bg-amber-100 text-amber-800 rounded px-1.5 py-0.5">Fuera de caja</span>
+                      )}
                     </td>
                     <td className="py-2 px-3">{g.fecha}</td>
                     <td className="py-2 px-3">{g.sucursal_nombre}</td>
@@ -440,8 +455,9 @@ export default function Gastos({ onVolver, permisos, usuario }) {
                         cajón: mostrar una caja ahí sería mentira. */}
                     <td className="py-2 px-3">{g.forma_pago === "EFECTIVO" ? (g.caja_nombre || "—") : "—"}</td>
                     {/* Los gastos anteriores a este campo no traen origen: cuentan
-                        como del cajón, que es como se han comportado siempre. */}
-                    <td className="py-2 px-3">{g.forma_pago === "EFECTIVO" ? ((g.origen || "CAJON") === "CAJA_FUERTE" ? "Caja fuerte" : "Cajón") : "—"}</td>
+                        como del cajón, que es como se han comportado siempre. Un
+                        gasto fuera de caja dice «Fuera de caja», nunca «Cajón». */}
+                    <td className="py-2 px-3">{etiquetaOrigenGasto(g)}</td>
                     <td className="py-2 px-3 text-center">
                       <a href={g.drive_link} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-[#1a7fe8] hover:underline" title={g.nombre_archivo}>
                         <FileText size={14} /> Ver
@@ -452,11 +468,11 @@ export default function Gastos({ onVolver, permisos, usuario }) {
                     </td>
                     <td className="py-2 px-3 text-center whitespace-nowrap">
                       <button type="button" onClick={() => abrirHistorial(g)} className="text-slate-500 hover:text-[#1a7fe8] px-1" title="Historial"><History size={15} /></button>
-                      {g.estatus === "activo" && g.corte_id == null && puede("registrar_gasto_caja_fuerte") && (
+                      {g.estatus === "activo" && g.corte_id == null && puedeCorregirOrigen(g) && puede("registrar_gasto_caja_fuerte") && (
                         <button type="button" onClick={() => abrirCorreccion(g)}
                           className="text-slate-500 hover:text-[#1a7fe8] px-1" title="Corregir origen">Corregir origen</button>
                       )}
-                      {g.estatus === "activo" && puede("cancelar_gastos") && (
+                      {g.estatus === "activo" && puede("cancelar_gastos") && puedeCancelarFueraDeCaja(g, permisos) && (
                         <button type="button" onClick={() => { setSeleccionado(g); setMotivo(""); setModal("cancelar"); }}
                           className="text-slate-500 hover:text-red-600 px-1" title="Cancelar"><Ban size={15} /></button>
                       )}
@@ -607,6 +623,15 @@ export default function Gastos({ onVolver, permisos, usuario }) {
         </div>
       )}
 
+      {modal === "fuera_de_caja" && (
+        <GastoFueraDeCajaModal
+          arbol={arbol} proveedores={proveedores} categoriaElegida={categoriaFueraDeCaja}
+          onAyuda={() => setAyudaAbierta(true)}
+          onCerrar={() => setModal(null)}
+          onGuardado={(texto) => { mostrarAviso(`✅ ${texto}`); setModal(null); cargarGastos(); }}
+        />
+      )}
+
       {modal === "origen" && seleccionado && (
         <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-40 p-4">
           <div role="dialog" aria-modal="true" aria-labelledby="titulo-origen-gasto"
@@ -664,7 +689,10 @@ export default function Gastos({ onVolver, permisos, usuario }) {
             </form>
             <div className="px-4 py-3 border-t border-black/5 flex justify-end gap-2 shrink-0">
               <button type="button" onClick={() => setModal(null)} className="px-3 py-1.5 text-sm text-slate-600 hover:bg-slate-100 rounded">Volver</button>
-              <button type="submit" form="form-cancelar-gasto" disabled={cancelando} className="px-4 py-1.5 text-sm bg-red-600 text-white rounded hover:bg-red-700 disabled:opacity-40 disabled:cursor-not-allowed">{cancelando ? "Cancelando..." : "Cancelar gasto"}</button>
+              <button type="submit" form="form-cancelar-gasto" disabled={cancelando}
+                className="px-4 py-1.5 text-sm bg-red-600 text-white rounded hover:bg-red-700 disabled:opacity-40 disabled:cursor-not-allowed">
+                {cancelando ? "Cancelando..." : "Cancelar gasto"}
+              </button>
             </div>
           </div>
         </div>
@@ -692,7 +720,11 @@ export default function Gastos({ onVolver, permisos, usuario }) {
       {ayudaAbierta && (
         <AyudaCategorias
           arbol={arbol}
-          onElegir={(id) => { setForm((f) => ({ ...f, categoria_id: String(id) })); setAyudaAbierta(false); }}
+          onElegir={(id) => {
+            if (modal === "fuera_de_caja") setCategoriaFueraDeCaja({ id });
+            else setForm((f) => ({ ...f, categoria_id: String(id) }));
+            setAyudaAbierta(false);
+          }}
           onCerrar={() => setAyudaAbierta(false)}
         />
       )}

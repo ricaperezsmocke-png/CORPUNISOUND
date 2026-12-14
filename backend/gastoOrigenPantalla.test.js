@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const React = require("../node_modules/react");
-const { transformSync } = require("../node_modules/esbuild");
+const { transformSync, buildSync } = require("../node_modules/esbuild");
 const { construirDBPrueba } = require("./testHelpers");
 const { sembrarCajas } = require("./cajas");
 const { listarGastos, corregirOrigenGasto } = require("./gastos");
@@ -15,6 +15,16 @@ const { listarCategorias } = require("./gastosCategorias");
 const codigo = transformSync(fs.readFileSync(path.join(__dirname, "../src/Gastos.jsx"), "utf8"), {
   loader: "jsx", format: "cjs", logLevel: "silent",
 }).code;
+// El filtro y la etiqueta de origen viven en utilGastos: se cargan REALES (empaquetados), no como doble.
+const utilGastos = (() => {
+  const salida = buildSync({
+    entryPoints: [path.join(__dirname, "../src/tablero-negocio/utilGastos.js")],
+    bundle: true, format: "cjs", platform: "neutral", write: false, logLevel: "silent",
+  }).outputFiles[0].text;
+  const modulo = { exports: {} };
+  vm.runInNewContext(salida, { module: modulo, exports: modulo.exports, Intl, Date });
+  return modulo.exports;
+})();
 const TODAS = { verTodas: true, sucursalId: null };
 const PERMISOS = ["ver_gastos", "registrar_gastos", "cancelar_gastos", "registrar_gasto_caja_fuerte"];
 
@@ -114,7 +124,8 @@ async function prepararPantalla({ gastos = [{}], permisos = PERMISOS, encabezado
       if (nombre === "./cargaSegura") return {
         pedirLista: async (fn) => ({ datos: await (await fn()).json(), error: null }),
       };
-      if (["./ModalConfirmar", "./ModalPedirTexto"].includes(nombre)) return () => null;
+      if (["./ModalConfirmar", "./ModalPedirTexto", "./GastoFueraDeCajaModal.jsx"].includes(nombre)) return () => null;
+      if (nombre === "./tablero-negocio/utilGastos") return utilGastos;
       assert.fail(`Importación inesperada: ${nombre}`);
     },
     // Conserva los avisos para inspeccionarlos; no hace falta esperar cuatro segundos.
@@ -181,33 +192,40 @@ async function prepararPantalla({ gastos = [{}], permisos = PERMISOS, encabezado
 
 const accionesCorregir = (ui) => ui.encontrar((n) => n.type === "button" && n.props.title === "Corregir origen");
 
-test("el filtro ofrece Todos, Cajón y Caja fuerte y filtra filas, conteo y total", async () => {
+test("el filtro ofrece Todos, Cajón, Caja fuerte y Fuera de caja y filtra filas, conteo y total", async () => {
   const ui = await prepararPantalla({ gastos: [
     { concepto: "Cajón actual", monto: 100 },
     { concepto: "Resguardo", origen: "CAJA_FUERTE", monto: 200 },
     { concepto: "Histórico", origen: undefined, monto: 50 },
     { concepto: "Transferencia", forma_pago: "TRANSFERENCIA", monto: 400 },
+    // Efectivo y sin origen, como lo guarda el servidor: aun así no salió de ningún cajón.
+    { concepto: "Nómina externa", origen: null, caja_id: null, fuera_de_corte: true, monto: 1000 },
   ] });
   const filtro = ui.encontrar((n) => n.type === "select" && n.props.id === "filtro-origen")[0];
   assert.ok(filtro, "Falta el filtro por origen");
   assert.deepEqual(ui.encontrar((n) => n.type === "option", filtro).map((n) => [n.props.value, n.props.children]), [
-    ["", "Todos"], ["CAJON", "Cajón"], ["CAJA_FUERTE", "Caja fuerte"],
+    ["", "Todos"], ["CAJON", "Cajón"], ["CAJA_FUERTE", "Caja fuerte"], ["FUERA_DE_CAJA", "Fuera de caja"],
   ]);
   await ui.elegir("filtro-origen", "CAJON");
   assert.match(ui.texto(), /Cajón actual/);
   assert.match(ui.texto(), /Histórico/);
-  assert.doesNotMatch(ui.texto(), /Resguardo|Transferencia/);
+  assert.doesNotMatch(ui.texto(), /Resguardo|Transferencia|Nómina externa/);
   assert.match(ui.texto(), /2 gasto\(s\)/);
   assert.match(ui.texto(), /Total activo: \$150\.00/);
   await ui.elegir("filtro-origen", "CAJA_FUERTE");
   assert.match(ui.texto(), /Resguardo/);
-  assert.doesNotMatch(ui.texto(), /Cajón actual|Histórico|Transferencia/);
+  assert.doesNotMatch(ui.texto(), /Cajón actual|Histórico|Transferencia|Nómina externa/);
   assert.match(ui.texto(), /1 gasto\(s\)/);
   assert.match(ui.texto(), /Total activo: \$200\.00/);
+  await ui.elegir("filtro-origen", "FUERA_DE_CAJA");
+  assert.match(ui.texto(), /Nómina externa/);
+  assert.doesNotMatch(ui.texto(), /Cajón actual|Histórico|Resguardo|Transferencia/);
+  assert.match(ui.texto(), /1 gasto\(s\)/);
+  assert.match(ui.texto(), /Total activo: \$1000\.00/);
   await ui.elegir("filtro-origen", "");
   assert.match(ui.texto(), /Transferencia/);
-  assert.match(ui.texto(), /4 gasto\(s\)/);
-  assert.match(ui.texto(), /Total activo: \$750\.00/);
+  assert.match(ui.texto(), /5 gasto\(s\)/);
+  assert.match(ui.texto(), /Total activo: \$1750\.00/);
 });
 
 test("un gasto activo sin sellar ofrece corregir y el modal se puede cerrar sin guardar", async () => {
@@ -284,4 +302,22 @@ test("si el servidor rechaza por un corte posterior, muestra su mensaje intacto 
   assert.equal(ui.DB.gastos.gastos[0].origen, "CAJON");
   assert.equal(ui.DB.gastos.gasto_movimientos.length, 0);
   assert.equal(ui.encontrar((n) => n.type === "form" && n.props.id === "form-origen-gasto").length, 1);
+});
+
+// Revisión 2026-12-14: el botón de cancelar un gasto fuera de caja solo aparece con su permiso y alcance global.
+const accionesCancelar = (ui) => ui.encontrar((n) => n.type === "button" && n.props.title === "Cancelar");
+const FUERA = { origen: null, caja_id: null, fuera_de_corte: true };
+
+test("un gasto fuera de caja no ofrece cancelar al gerente con solo cancelar_gastos", async () => {
+  const ui = await prepararPantalla({ gastos: [{}, FUERA] });
+  assert.match(ui.texto(), /GAS-2/);
+  assert.equal(accionesCancelar(ui).length, 1);
+  const sinGlobal = await prepararPantalla({ gastos: [FUERA], permisos: [...PERMISOS, "registrar_gasto_fuera_de_caja"] });
+  assert.equal(accionesCancelar(sinGlobal).length, 0);
+});
+
+test("con permiso de fuera de caja y alcance global sí ofrece cancelar el gasto fuera de caja", async () => {
+  const ui = await prepararPantalla({ gastos: [FUERA],
+    permisos: [...PERMISOS, "registrar_gasto_fuera_de_caja", "ver_todas_las_sucursales"] });
+  assert.equal(accionesCancelar(ui).length, 1);
 });

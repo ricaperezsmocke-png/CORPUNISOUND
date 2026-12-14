@@ -4,7 +4,7 @@
  * habilitados (los "puntos verdes" en la pantalla de SICAR).
  */
 
-const { PERMISOS, MODULOS_SISTEMA } = require("./permisosCatalogo");
+const { PERMISOS, MODULOS_SISTEMA, PERMISOS_SIN_ALTA_AUTOMATICA } = require("./permisosCatalogo");
 
 function siguienteId(lista) {
   return lista.length ? Math.max(...lista.map((x) => x.id)) + 1 : 1;
@@ -62,7 +62,7 @@ function clonarRol(DB, id, nuevoNombre) {
 
 function sembrarRolesIniciales(DB) {
   if (DB.admin.roles.length > 0) return;
-  const todasLasClaves = PERMISOS.map((p) => p.clave);
+  const todasLasClaves = PERMISOS.map((p) => p.clave).filter((clave) => !PERMISOS_SIN_ALTA_AUTOMATICA.includes(clave));
   const todosLosModulos = MODULOS_SISTEMA.map((m) => m.id);
   crearRol(DB, { nombre: "Administrador", permisos: todasLasClaves, modulos: todosLosModulos });
   crearRol(DB, {
@@ -118,8 +118,9 @@ function sembrarRolesIniciales(DB) {
  * recibía, y los botones desaparecían para todos.
  *
  * Esta función se aplica siempre, después de la restauración, para garantizar
- * que el Administrador tenga TODOS los módulos y permisos del catálogo
- * (unión, sin duplicar, sin quitar nada). Los demás roles (Gerente, Cajero,
+ * que el Administrador tenga TODOS los módulos y los permisos de alta automática
+ * del catálogo (unión, sin duplicar, sin quitar nada, incluidos los asignados a mano).
+ * Los demás roles (Gerente, Cajero,
  * personalizados) NO se tocan: agregarles permisos nuevos automáticamente
  * sería una escalación de privilegio silenciosa — el admin los ajusta a mano
  * desde Roles y Personal. Es idempotente: correrla varias veces da lo mismo.
@@ -127,7 +128,8 @@ function sembrarRolesIniciales(DB) {
 function reconciliarRoles(DB) {
   const admin = DB.admin.roles.find((r) => r.nombre === "Administrador");
   if (!admin) return;
-  admin.permisos = [...new Set([...admin.permisos, ...PERMISOS.map((p) => p.clave)])];
+  const automaticos = PERMISOS.map((p) => p.clave).filter((clave) => !PERMISOS_SIN_ALTA_AUTOMATICA.includes(clave));
+  admin.permisos = [...new Set([...admin.permisos, ...automaticos])];
   admin.modulos = [...new Set([...admin.modulos, ...MODULOS_SISTEMA.map((m) => m.id)])];
 }
 

@@ -8,6 +8,7 @@ import { fechaHora } from "./utilInventario";
 import { recibirCargaVentas, crearControlCargaVentas, filasCSVVentas, nombreMes, textoPeriodo } from "./utilVentas";
 import VentasTiendas from "./VentasTiendas.jsx";
 import SerieVentas from "./SerieVentas.jsx";
+import GastosCierre from "./GastosCierre.jsx";
 
 /**
  * Ventas y utilidad por tienda (plan 2026-12-10, tarea 9). Solo lectura: el servidor exige ver_tablero_negocio y alcance
@@ -40,10 +41,12 @@ async function pedir(ruta, queEs) {
   }
 }
 
-export default function VentasUtilidad({ onDenegado }) {
+export default function VentasUtilidad({ onDenegado, permisos }) {
   const mesActual = hoyLocal().slice(0, 7);
   const [mes, setMes] = useState(mesActual);
   const [vista, setVista] = useState({ mes: null, cargando: true, resumen: null, serie: null, error: null, denegado: false });
+  // Sube con «Actualizar» para que el cierre de gastos también se vuelva a pedir.
+  const [recargaGastos, setRecargaGastos] = useState(0);
   const control = useRef(null);
   const avisarDenegado = useRef(onDenegado);
   avisarDenegado.current = onDenegado;
@@ -93,7 +96,7 @@ export default function VentasUtilidad({ onDenegado }) {
           <select id="mes-ventas" value={mes} onChange={(e) => setMes(e.target.value)} className={selectorCls}>
             {mesesDelSelector(mesActual).map((m) => <option key={m} value={m}>{nombreMes(m)}</option>)}
           </select>
-          <button type="button" onClick={() => cargar(mes)} disabled={cargando} className={botonCls}>
+          <button type="button" onClick={() => { cargar(mes); setRecargaGastos((n) => n + 1); }} disabled={cargando} className={botonCls}>
             <RefreshCw size={15} className={cargando ? "animate-spin" : ""} /> Actualizar
           </button>
           <button type="button" onClick={descargar} disabled={!listo} className={botonCls}>
@@ -124,6 +127,9 @@ export default function VentasUtilidad({ onDenegado }) {
           <SerieVentas serie={serie} />
         </>
       )}
+      {/* Independiente de las ventas: los gastos no dependen de SICAR y se pueden cerrar aunque las ventas fallen. */}
+      <GastosCierre mes={mes} permisos={permisos} recarga={recargaGastos} onCambio={() => cargar(mes)}
+        onDenegado={() => avisarDenegado.current?.()} />
       <p className="text-[11px] text-slate-400">
         Ventas como en Objetivos: a cliente más mostrador, {resumen?.leyenda || "sin restar devoluciones"}, sin ventas internas ni
         MercadoLibre. La utilidad bruta lleva IVA y solo cuenta los artículos con costo del día de la venta; si falta alguno dice

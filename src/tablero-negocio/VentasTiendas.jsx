@@ -1,11 +1,14 @@
 import React, { useState } from "react";
 import { AlertTriangle, ArrowDown, ArrowUp, ChevronDown, ChevronRight } from "lucide-react";
 import { presentarTotalVentas, presentarVenta, ROTULO_UTILIDAD } from "./utilVentas";
+import { AVISO_GASTOS, presentarGastosDeVentas, ROTULO_NETA } from "./utilGastos";
 
 /**
  * Ventas, crecimiento y utilidad por tienda del mes elegido. En PC es tabla con su propio desplazamiento;
  * en celular (375 px) son tarjetas. Lo desconocido se dice con palabras («Sin datos», «Sin historia», «Sin costos»),
  * nunca como $0.00. Una utilidad incompleta siempre dice «Parcial».
+ * La utilidad neta (plan 2026-12-11, tarea 9) solo lleva cifra con gastos de la tienda y del CEDIS cerrados y bruta completa;
+ * si no, dice «Pendiente de gastos» o «Pendiente de costos». Los textos salen de utilGastos.js.
  */
 const celdaCls = "py-2 px-3 align-top";
 const encabezadoCls = "py-2 px-3 font-medium text-left";
@@ -56,6 +59,26 @@ function Utilidad({ u }) {
   );
 }
 
+/** Utilidad neta: cifra solo si el servidor la dio por completa; si no, el estado en palabras. */
+function Neta({ n }) {
+  return (
+    <div className="min-w-0">
+      <div className={`text-sm break-words ${n.conocida ? "font-semibold text-slate-900" : "italic text-slate-500"}`}>{n.texto}</div>
+      {n.titulo && <div className="text-[11px] text-amber-800 break-words">{n.titulo}</div>}
+    </div>
+  );
+}
+
+/** Cifra de gastos con su estado de cierre abajo: mientras no esté cerrado, la cifra todavía puede cambiar. */
+function Gasto({ texto, nota }) {
+  return (
+    <div className="min-w-0">
+      <div className="text-sm break-words">{texto}</div>
+      {nota && <div className="text-[11px] text-slate-500 break-words">{nota}</div>}
+    </div>
+  );
+}
+
 function Avisos({ avisos }) {
   if (!avisos.length) return null;
   return (
@@ -76,7 +99,22 @@ function Renglon({ nombre, valor }) {
   );
 }
 
-function Detalle({ p, leyenda }) {
+function DetalleGastos({ g }) {
+  return (
+    <div className={bloqueCls}>
+      <div className="font-semibold text-slate-700">Gastos del mes</div>
+      <Renglon nombre="Cierre" valor={g.cierre.estado ? g.cierre.texto : g.nota || "Sin dato"} />
+      {g.cierre.detalle && <p className="text-[11px] text-slate-500 break-words">{g.cierre.detalle}</p>}
+      <Renglon nombre="Gastos propios" valor={g.propios} />
+      {g.grupos.map((x) => <Renglon key={x.nombre} nombre={`· ${x.nombre}`} valor={x.texto} />)}
+      <Renglon nombre="Parte CEDIS" valor={g.parteCedis} />
+      <Renglon nombre={ROTULO_NETA} valor={g.neta.texto} />
+      {g.neta.titulo && <p className="text-[11px] text-amber-800 break-words">{g.neta.titulo}</p>}
+    </div>
+  );
+}
+
+function Detalle({ p, g, leyenda }) {
   const d = p.detalle;
   return (
     <div className={detalleCls}>
@@ -140,6 +178,8 @@ function Detalle({ p, leyenda }) {
           cómo entra el dinero.
         </p>
       </div>
+
+      {g && <DetalleGastos g={g} />}
     </div>
   );
 }
@@ -164,7 +204,7 @@ function ResumenPagos({ pagos }) {
   );
 }
 
-function RenglonTabla({ p, abierto, onAlternar, leyenda, esTotal }) {
+function RenglonTabla({ p, g, abierto, onAlternar, leyenda, esTotal }) {
   return (
     <>
       <tr className={`border-b border-slate-100 ${esTotal ? "border-t-2 border-t-slate-300 bg-blue-50/50" : ""}`}>
@@ -183,17 +223,20 @@ function RenglonTabla({ p, abierto, onAlternar, leyenda, esTotal }) {
           <div className="text-slate-500 break-words">{p.cobertura}</div>
         </td>
         <td className={celdaCls}><ResumenPagos pagos={p.pagos} /></td>
+        <td className={celdaCls}><Gasto texto={g.propios} nota={g.nota} /></td>
+        <td className={celdaCls}><Gasto texto={g.parteCedis} /></td>
+        <td className={celdaCls}><Neta n={g.neta} /></td>
       </tr>
       {abierto && (
         <tr className="border-b border-slate-100 bg-slate-50/60">
-          <td colSpan={8} className="px-4 py-3"><Detalle p={p} leyenda={leyenda} /></td>
+          <td colSpan={11} className="px-4 py-3"><Detalle p={p} g={g} leyenda={leyenda} /></td>
         </tr>
       )}
     </>
   );
 }
 
-function Tarjeta({ p, abierto, onAlternar, leyenda, esTotal }) {
+function Tarjeta({ p, g, abierto, onAlternar, leyenda, esTotal }) {
   return (
     <div className={`${tarjetaCls} ${esTotal ? "border-2 border-[#1a7fe8]/30" : ""}`}>
       <div className="font-semibold min-w-0 break-words">{p.nombre}</div>
@@ -207,12 +250,15 @@ function Tarjeta({ p, abierto, onAlternar, leyenda, esTotal }) {
           <Medida texto={p.descuento.texto} comparaciones={p.comparaciones.descuento} />
         </div>
         <div><div className="text-[11px] text-slate-500">{ROTULO_UTILIDAD}</div><Utilidad u={p.utilidad} /></div>
+        <div><div className="text-[11px] text-slate-500">Gastos propios</div><Gasto texto={g.propios} nota={g.nota} /></div>
+        <div><div className="text-[11px] text-slate-500">Parte CEDIS</div><Gasto texto={g.parteCedis} /></div>
+        <div className="col-span-2"><div className="text-[11px] text-slate-500">{ROTULO_NETA}</div><Neta n={g.neta} /></div>
       </div>
       <div className="text-xs text-slate-600 break-words">Margen: {p.margen} · {p.cobertura}</div>
       <div className="text-[11px] text-slate-500">Efectivo / Tarjeta (cortes SICAR)</div>
       <ResumenPagos pagos={p.pagos} />
       <BotonDetalle abierto={abierto} onClick={onAlternar} />
-      {abierto && <Detalle p={p} leyenda={leyenda} />}
+      {abierto && <Detalle p={p} g={g} leyenda={leyenda} />}
     </div>
   );
 }
@@ -228,8 +274,9 @@ export default function VentasTiendas({ resumen }) {
   const filas = (resumen.tiendas || []).map((t) => presentarVenta(t, nombres));
   const total = presentarTotalVentas(resumen);
   const todas = total ? [...filas, total] : filas;
-  const props = (p) => ({ p, abierto: abiertos.has(p.id), onAlternar: () => alternar(p.id), leyenda: resumen.leyenda,
-    esTotal: p.id === "total" });
+  const gastos = presentarGastosDeVentas(resumen);
+  const props = (p) => ({ p, g: p.id === "total" ? gastos.total : gastos.porTienda.get(p.id), abierto: abiertos.has(p.id),
+    onAlternar: () => alternar(p.id), leyenda: resumen.leyenda, esTotal: p.id === "total" });
 
   return (
     <div className="space-y-3">
@@ -242,7 +289,7 @@ export default function VentasTiendas({ resumen }) {
       {/* PC: tabla con su propio desplazamiento */}
       <div className="hidden md:block neu rounded-xl overflow-hidden">
         <div className="w-full overflow-x-auto">
-          <table className="w-full min-w-[1000px] text-sm">
+          <table className="w-full min-w-[1350px] text-sm">
             <thead className="bg-[#1a7fe8] text-white">
               <tr>
                 <th className={encabezadoCls}>Tienda</th>
@@ -253,6 +300,9 @@ export default function VentasTiendas({ resumen }) {
                 <th className={encabezadoCls}>{ROTULO_UTILIDAD}</th>
                 <th className={encabezadoCls}>Margen y cobertura</th>
                 <th className={encabezadoCls}>Efectivo / Tarjeta (cortes SICAR)</th>
+                <th className={encabezadoCls}>Gastos propios</th>
+                <th className={encabezadoCls}>Parte CEDIS</th>
+                <th className={encabezadoCls}>{ROTULO_NETA}</th>
               </tr>
             </thead>
             <tbody>
@@ -261,6 +311,8 @@ export default function VentasTiendas({ resumen }) {
           </table>
         </div>
       </div>
+      <p className="text-[11px] text-slate-400">{AVISO_GASTOS} La parte CEDIS reparte en partes iguales los gastos del CEDIS entre las
+        tiendas Unisound del mes; el total del negocio resta todos los gastos una sola vez.</p>
     </div>
   );
 }

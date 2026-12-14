@@ -9,6 +9,7 @@
  */
 import { pesosDeCentavos } from "./utilInventario.js";
 import { nombreFormaPago } from "../sicar/cortesSicar.js";
+import { ENCABEZADOS_CSV_GASTOS, celdasCSVGastos, celdasCSVGastosTotal } from "./utilGastos.js";
 
 const ENTERO = /^-?\d+$/;
 const esEntero = (v) => typeof v === "string" && ENTERO.test(v);
@@ -296,6 +297,8 @@ export const ENCABEZADOS_CSV_VENTAS = [
   ROTULO_UTILIDAD, `${ROTULO_UTILIDAD} parcial, solo lo que tiene costo`, "Estado de utilidad", "Costo con IVA", "Margen %",
   "Cobertura % (vendido con costo)", "Vendido con costo", "Vendido sin costo", "Renglones sin costo",
   "Efectivo (cortes SICAR)", "Tarjeta (cortes SICAR)", "Dinero que entró (cortes SICAR)", "Estado de cortes", "Avisos",
+  // Gastos y utilidad neta al final (plan 2026-12-11, tarea 8): la neta pendiente va vacía con su estado al lado.
+  ...ENCABEZADOS_CSV_GASTOS,
 ];
 
 function celdasComparacion(c, medida) {
@@ -317,7 +320,7 @@ function formaPlana(pagos, id) {
   return f ? pesosPlanos(f.calculado_centavos) : "0.00";
 }
 
-function filaCSV(resumen, t, { nombre, estadoVentas, subtotal, avisos, pagosTexto }) {
+function filaCSV(resumen, t, { nombre, estadoVentas, subtotal, avisos, pagosTexto, gastos }) {
   const u = t.utilidad || {};
   const sinDatos = t.estado === "sin_datos" || u.estado === 'sin_datos';
   return [
@@ -334,6 +337,7 @@ function filaCSV(resumen, t, { nombre, estadoVentas, subtotal, avisos, pagosText
     sinDatos ? "" : pesosPlanos(u.vendido_sin_costo_centavos),
     sinDatos || !Number.isInteger(u.renglones_sin_costo) ? "" : String(u.renglones_sin_costo),
     formaPlana(t.pagos, "1"), formaPlana(t.pagos, "6"), pesosPlanos(t.pagos?.total_centavos), pagosTexto, avisos,
+    ...gastos,
   ];
 }
 
@@ -344,7 +348,7 @@ export function filasCSVVentas(resumen) {
   const filas = (resumen.tiendas || []).map((t) => {
     const p = presentarVenta(t, nombres);
     return filaCSV(resumen, t, { nombre: p.nombre, estadoVentas: p.sinDatos ? "Sin datos de ventas" : "Con datos",
-      subtotal: "", avisos: p.avisos.join(" | "), pagosTexto: p.pagos.texto });
+      subtotal: "", avisos: p.avisos.join(" | "), pagosTexto: p.pagos.texto, gastos: celdasCSVGastos(resumen, t) });
   });
   const total = presentarTotalVentas(resumen);
   if (total) {
@@ -353,6 +357,7 @@ export function filasCSVVentas(resumen) {
     filas.push(filaCSV(resumen, { ...t, cliente_centavos: null, mostrador_centavos: null }, {
       nombre: total.nombre, estadoVentas: pendiente ? `Total pendiente${total.venta.detalle ? `. ${total.venta.detalle}` : ""}` : "Total",
       subtotal: pendiente ? pesosPlanos(t.subtotal_centavos) : "", avisos: total.avisos.join(' | '), pagosTexto: total.pagos.texto,
+      gastos: celdasCSVGastosTotal(resumen),
     }));
   }
   return { encabezados: ENCABEZADOS_CSV_VENTAS, filas };

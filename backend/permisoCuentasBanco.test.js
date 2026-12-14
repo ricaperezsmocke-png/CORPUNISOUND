@@ -10,11 +10,13 @@ const claves = [
   "ver_tablero_negocio", "registrar_movimientos_cuenta", "cancelar_movimientos_cuenta",
   "capturar_saldo_banco", "administrar_cuentas",
 ];
+// Tablero de gastos, Tarea 1: lo asigna solo Victor, así que el Administrador no lo recibe automáticamente.
+const clavesSinAltaAutomatica = ["cerrar_gastos_mes"];
 
-test("tablero_negocio tiene exactamente los cinco permisos implementados", () => {
+test("tablero_negocio tiene exactamente los seis permisos implementados", () => {
   assert.ok(listarModulosSistema().some((m) => m.id === "tablero_negocio"));
   const permisos = listarPermisos().filter((p) => p.modulo === "tablero_negocio");
-  assert.deepEqual(permisos.map((p) => p.clave).sort(), [...claves].sort());
+  assert.deepEqual(permisos.map((p) => p.clave).sort(), [...claves, ...clavesSinAltaAutomatica].sort());
   assert.ok(permisos.every((p) => p.implementado === true));
 });
 

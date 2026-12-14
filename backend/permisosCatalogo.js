@@ -164,6 +164,7 @@ const PERMISOS = [
   { clave: "ver_reportes", etiqueta: "Ver Reportes de Sistema", modulo: "reportes", implementado: true },
 
   // ---- Gastos ----
+  { clave: "registrar_gasto_fuera_de_caja", etiqueta: "Registrar Gasto Fuera de Caja (otra tienda o fecha pasada)", modulo: "gastos", implementado: true },
   { clave: "ver_gastos", etiqueta: "Ver Gastos", modulo: "gastos", implementado: true },
   { clave: "registrar_gastos", etiqueta: "Registrar Gasto", modulo: "gastos", implementado: true },
   { clave: "cancelar_gastos", etiqueta: "Cancelar Gastos", modulo: "gastos", implementado: true },
@@ -176,6 +177,7 @@ const PERMISOS = [
   { clave: "cancelar_depositos", etiqueta: "Cancelar Depósito", modulo: "cuenta_comun", implementado: true },
 
   // ---- Tablero del Negocio y Cuentas ----
+  { clave: "cerrar_gastos_mes", etiqueta: "Cerrar y Reabrir Gastos del Mes", modulo: "tablero_negocio", implementado: true },
   { clave: "ver_tablero_negocio", etiqueta: "Ver Tablero del Negocio", modulo: "tablero_negocio", implementado: true },
   { clave: "registrar_movimientos_cuenta", etiqueta: "Registrar Movimientos de Cuenta", modulo: "tablero_negocio", implementado: true },
   { clave: "cancelar_movimientos_cuenta", etiqueta: "Cancelar Movimientos de Cuenta", modulo: "tablero_negocio", implementado: true },
@@ -209,6 +211,9 @@ const PERMISOS = [
     implementado: true },
 ];
 
+// Solo los asigna Victor en Roles y Personal; ni el Administrador los recibe solo (2026-12-11)
+const PERMISOS_SIN_ALTA_AUTOMATICA = ["cerrar_gastos_mes", "registrar_gasto_fuera_de_caja"];
+
 const MODULOS_SISTEMA = [
   { id: "sicar", nombre: "Integración SICAR" },
   { id: "pos",       nombre: "Punto de Venta" },
@@ -235,4 +240,4 @@ function listarModulosSistema() {
   return MODULOS_SISTEMA;
 }
 
-module.exports = { listarPermisos, listarModulosSistema, PERMISOS, MODULOS_SISTEMA };
+module.exports = { listarPermisos, listarModulosSistema, PERMISOS, MODULOS_SISTEMA, PERMISOS_SIN_ALTA_AUTOMATICA };

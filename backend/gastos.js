@@ -19,6 +19,8 @@ const { esDeLaEraSellada } = require("./corteEpoca");
 const { fechaLocal } = require("./fechas");
 const { resolverCajaDeSucursal } = require("./cajas");
 const { exigirImporte } = require("./importes");
+const { mesCerrado, mesCerradoParaVirtual } = require("./tableroGastosCierres");
+const { tipoDeTienda } = require("./tableroInventario");
 
 const FORMAS_PAGO_GASTO = ["EFECTIVO", "TRANSFERENCIA", "TARJETA"];
 const ORIGENES_GASTO = ["CAJON", "CAJA_FUERTE"];
@@ -72,14 +74,36 @@ function buscarConGuardia(DB, id, alcance) {
   return gasto;
 }
 
+function exigirMesAbierto(DB, sucursalId, fecha, ahora) {
+  const tienda = DB.pos.sucursales.find(s => Number(s.id) === Number(sucursalId));
+  if (tipoDeTienda(Number(sucursalId)) === "virtual") {
+    if (!mesCerradoParaVirtual(DB, fecha, ahora)) return;
+    throw new Error(
+      `Los gastos de ${fecha.slice(0, 7)} ya están cerrados en todas las tiendas. Pide que se reabra alguna tienda de ese mes `
+      + `(con motivo) antes de registrar o cancelar gastos de ${tienda?.nombre || sucursalId}.`
+    );
+  }
+  if (!mesCerrado(DB, sucursalId, fecha)) return;
+  throw new Error(
+    `Los gastos de ${fecha.slice(0, 7)} de ${tienda?.nombre || sucursalId} ya están cerrados. `
+    + "Pide que se reabra el mes (con motivo) antes de registrar o cancelar."
+  );
+}
+
 /**
  * Crea un gasto. El comprobante es OBLIGATORIO: se sube a Drive ANTES de
  * tocar DB, para que una falla de Drive no deje un gasto sin respaldo ni un
  * renglón de bitácora huérfano.
  *
- * `sucursalId` viene del token del usuario — nunca del cuerpo de la petición.
+ * `sucursalId` viene del token, salvo la ruta global explícita fuera de caja.
  */
-async function crearGasto(DB, datos, sucursalId, usuario, drive, cajaId) {
+async function crearGasto(DB, datos, sucursalId, usuario, drive, cajaId, opciones = {}) {
+  const fueraDeCaja = opciones.fueraDeCaja;
+  // Mismo criterio que sucursalValida (tableroGastosRutas.js): Number() convertiría true, [3] o "0x3".
+  if (fueraDeCaja && !((typeof sucursalId === "number" && Number.isInteger(sucursalId) && sucursalId > 0)
+    || (typeof sucursalId === "string" && /^[1-9]\d{0,8}$/.test(sucursalId)))) {
+    throw new Error("La sucursal debe existir, ser un entero positivo y no ser virtual");
+  }
   const categoria = buscarHojaActiva(DB, datos.categoria_id);
 
   const concepto = (datos.concepto || "").trim();
@@ -94,8 +118,9 @@ async function crearGasto(DB, datos, sucursalId, usuario, drive, cajaId) {
 
   // Solo ausente o null absorbe el histórico como cajón. Otros valores
   // inválidos se rechazan: no cambiar lo que declaró quien captura.
-  const origen = typeof datos.origen === "string" ? datos.origen.toUpperCase() : (datos.origen ?? "CAJON");
-  if (!ORIGENES_GASTO.includes(origen)) {
+  const origen = fueraDeCaja ? null
+    : (typeof datos.origen === "string" ? datos.origen.toUpperCase() : (datos.origen ?? "CAJON"));
+  if (!fueraDeCaja && !ORIGENES_GASTO.includes(origen)) {
     throw new Error("El origen del dinero debe ser el cajón o la caja fuerte");
   }
 
@@ -117,8 +142,26 @@ async function crearGasto(DB, datos, sucursalId, usuario, drive, cajaId) {
   if (!Number.isFinite(sucursal_id) || sucursal_id <= 0) {
     throw new Error("No se pudo determinar tu sucursal — vuelve a iniciar sesión antes de registrar el gasto");
   }
-  const sucursal = DB.pos.sucursales.find((s) => s.id === sucursal_id) || { id: sucursal_id };
-  const caja = resolverCajaDeSucursal(DB, sucursal_id, cajaId);
+  const existente = DB.pos.sucursales.find((s) => Number(s.id) === sucursal_id);
+  if (fueraDeCaja && (!Number.isInteger(sucursal_id) || !existente || tipoDeTienda(sucursal_id) === "virtual")) {
+    throw new Error("La sucursal debe existir, ser un entero positivo y no ser virtual");
+  }
+  const sucursal = existente || { id: sucursal_id };
+  const caja = fueraDeCaja ? null : resolverCajaDeSucursal(DB, sucursal_id, cajaId);
+  const ahora = (opciones.ahora ?? new Date()).toISOString();
+  const hoy = fechaLocal(ahora);
+  const fecha = fueraDeCaja ? fueraDeCaja.fecha : hoy;
+  if (fueraDeCaja) {
+    const elegida = typeof fecha === "string" && /^\d{4}-\d{2}-\d{2}$/.test(fecha)
+      ? new Date(`${fecha}T12:00:00.000Z`) : new Date(NaN);
+    if (!Number.isFinite(elegida.getTime()) || elegida.toISOString().slice(0, 10) !== fecha) {
+      throw new Error("La fecha debe ser una fecha real con formato AAAA-MM-DD");
+    }
+    // La ventana nace del día de México, no del día UTC del registro.
+    const minima = `${Number(hoy.slice(0, 4)) - 2}${hoy.slice(4)}`;
+    if (fecha > hoy || fecha < minima) throw new Error("La fecha debe estar entre hoy y 24 meses atrás");
+  }
+  exigirMesAbierto(DB, sucursal_id, fecha, opciones.ahora);
 
   // Reserva el id/folio de forma SÍNCRONA, antes de cualquier `await`: es lo
   // único que evita que dos capturas casi simultáneas (de sucursales
@@ -137,12 +180,14 @@ async function crearGasto(DB, datos, sucursalId, usuario, drive, cajaId) {
   if (!subido || !subido.id || !subido.webViewLink) {
     throw new Error("Drive no confirmó la subida del comprobante — inténtalo de nuevo");
   }
+  // Pudieron cerrar el mes mientras subía el comprobante. Igual que una falla de Drive: el folio reservado queda
+  // sin usar, el archivo queda en Drive y no se escribe gasto ni bitácora.
+  exigirMesAbierto(DB, sucursal_id, fecha, opciones.ahora);
 
-  const ahora = new Date().toISOString();
   const gasto = {
     id: nuevoId,
     folio,
-    fecha: fechaLocal(ahora),
+    fecha,
     fecha_hora: ahora,
     sucursal_id,
     caja_id: caja?.id ?? null,
@@ -161,22 +206,39 @@ async function crearGasto(DB, datos, sucursalId, usuario, drive, cajaId) {
     estatus: "activo",
     motivo_cancelacion: null,
     corte_id: null,
+    ...(fueraDeCaja ? { fuera_de_corte: true } : {}),
   };
   DB.gastos.gastos.push(gasto);
 
   pushMovimiento(DB, gasto, "creacion",
-    `Registrado: ${categoria.nombre} — $${gasto.monto.toFixed(2)} (${forma_pago})`, usuario);
+    fueraDeCaja ? `Registrado fuera de caja con fecha ${fecha} por ${usuario?.nombre || "—"}; no entra a ningún corte`
+      : `Registrado: ${categoria.nombre} — $${gasto.monto.toFixed(2)} (${forma_pago})`, usuario);
   return gasto;
 }
 
 /** Cancela SIN borrar: el registro y su comprobante en Drive se conservan. */
-function cancelarGasto(DB, id, motivo, usuario, alcance) {
+const MENSAJE_CANCELAR_FUERA_DE_CAJA = "Este gasto se registró fuera de caja: solo quien tiene permiso de gastos fuera de caja"
+  + " y ve todas las sucursales puede cancelarlo.";
+
+/**
+ * `opciones.puedeFueraDeCaja` lo calcula la ruta SOLO del token (registrar_gasto_fuera_de_caja + ver_todas_las_sucursales).
+ * Un gasto fuera de caja no salió de ningún cajón: cancelarlo cambia la utilidad neta de un mes que quizá ya se cerró,
+ * así que un gerente con cancelar_gastos no basta (decisión de Victor, 2026-12-14). Falla cerrando: sin `true` explícito
+ * no se cancela, y la marca se lee con cualquier valor verdadero. Se valida antes de tocar nada.
+ */
+function cancelarGasto(DB, id, motivo, usuario, alcance, opciones = {}) {
   const gasto = buscarConGuardia(DB, id, alcance);
+  if (gasto.fuera_de_corte && opciones?.puedeFueraDeCaja !== true) {
+    const error = new Error(MENSAJE_CANCELAR_FUERA_DE_CAJA);
+    error.status = 403;
+    throw error;
+  }
   if (gasto.estatus === "cancelado") throw new Error("Ese gasto ya está cancelado");
 
   const limpio = (motivo || "").trim();
   if (!limpio) throw new Error("Escribe el motivo de la cancelación");
 
+  exigirMesAbierto(DB, gasto.sucursal_id, gasto.fecha);
   gasto.estatus = "cancelado";
   gasto.motivo_cancelacion = limpio;
   pushMovimiento(DB, gasto, "cancelacion", `Cancelado: ${limpio}`, usuario);
@@ -211,6 +273,9 @@ function corregirOrigenGasto(DB, id, cambios, usuario, alcance) {
     verTodas: alcance.verTodas === true,
     sucursalId: alcance.sucursalId,
   });
+  if (gasto.fuera_de_corte === true) {
+    throw new Error("Este gasto se registró fuera de caja: no tiene origen de caja que corregir");
+  }
   if (gasto.estatus !== "activo") throw new Error("Un gasto cancelado ya no se corrige");
   if (gasto.corte_id != null) {
     throw new Error("Este gasto ya entro en un corte cerrado y su origen no se puede cambiar");
@@ -302,6 +367,8 @@ function movimientosDeGasto(DB, id, alcance) {
  */
 function gastosEfectivoDelTurnoLista(DB, sucursal_id, desde, caja) {
   return DB.gastos.gastos
+    // Estos gastos no salieron de ningún cajón, aunque se pagaran en efectivo.
+    .filter((g) => g.fuera_de_corte !== true)
     .filter((g) => g.estatus === "activo")
     .filter((g) => g.forma_pago === "EFECTIVO")
     // El resguardo nunca estuvo en el cajón: descontarlo inventa un faltante.

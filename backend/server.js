@@ -353,6 +353,8 @@ const DB = {
     categorias: [],
     gasto_movimientos: [],
     ultimo_id: 0,
+    cierres: [],
+    ultimo_id_cierre: 0,
   },
   cuenta_comun: {
     depositos: [],
@@ -747,6 +749,11 @@ if (repoSicar && require.main === module) {
   iniciarFotosInventario({ mantenimiento, capturar: crearCapturador({ repo: () => repoSicar.inventario,
     sucursales: () => DB.pos.sucursales, criterio: CRITERIO_SICAR4 }) });
 }
+// Gastos y cierre de mes del Tablero (plan 2026-12-11): no dependen de SICAR, van antes del 503 del prefijo. Ver tableroGastosRutas.js.
+require("./tableroGastosRutas").registrarRutasTableroGastos(app, { obtenerDB: () => DB, guardar: db => guardar(db), requiereLogin,
+  permisoVer: requierePermiso("ver_tablero_negocio", resolverPermisosDeRol),
+  permisoCerrar: requierePermiso("cerrar_gastos_mes", resolverPermisosDeRol), global: requiereAlcanceGlobal(resolverPermisosDeRol),
+  mantenimiento });
 // Solo Victor y el contador: permiso existente de la Fase 1 y alcance global, ambos del token. Ver tableroInventarioRutas.js.
 if (repoSicar) {
   require("./tableroInventarioRutas").registrarRutasTableroInventario(app, { repo: () => repoSicar.inventario,
@@ -755,7 +762,8 @@ if (repoSicar) {
   // Ventas y utilidad (plan 2026-12-10): mismo permiso y alcance global; lee la conexión SICAR sin escribir. Ver tableroVentasRutas.js.
   require("./tableroVentasRutas").registrarRutasTableroVentas(app, { obtenerSqlite: () => conexionSqlite,
     obtenerSucursales: () => DB.pos.sucursales, requiereLogin,
-    permiso: requierePermiso("ver_tablero_negocio", resolverPermisosDeRol), global: requiereAlcanceGlobal(resolverPermisosDeRol) });
+    permiso: requierePermiso("ver_tablero_negocio", resolverPermisosDeRol), global: requiereAlcanceGlobal(resolverPermisosDeRol),
+    obtenerGastosMes: (mes, ahora) => require("./tableroGastosNeta").consultarGastosMes(DB, { mes, ahora }) });
 } else app.use("/api/tablero-negocio", (req, res) => res.status(503).json({ codigo: "SIN_PERSISTENCIA" }));
 
 // Venta en línea (Entrega 1): catálogo autorizado y precio web. La cuenta de Victor se vincula UNA vez al arrancar,
@@ -1581,6 +1589,7 @@ app.get("/api/usuarios", requiereLogin, requierePermiso("administrar_roles", res
 // autorizaba a quien la creó (revisión 2026-10-27, R1).
 const PERMISOS_SOLO_ALTA_GLOBAL = [
   "ver_todas_las_sucursales", "administrar_roles", "autorizar_monedero", "autorizar_cancelaciones",
+  "cerrar_gastos_mes", "registrar_gasto_fuera_de_caja",
 ];
 
 // Alta de personal sin escalada (auditoría de permisos 2026-10, A1). Con alcance
@@ -2440,6 +2449,18 @@ app.get("/api/gastos", requiereLogin, requierePermiso("ver_gastos", resolverPerm
   res.json(listarGastosGasto(DB, { fecha_inicio, fecha_fin, categoria_id, forma_pago, estatus }, alcance));
 });
 
+app.post("/api/gastos/fuera-de-caja", requiereLogin, pantalla("gastos_caja"),
+  requierePermiso("registrar_gasto_fuera_de_caja", resolverPermisosDeRol),
+  requiereAlcanceGlobal(resolverPermisosDeRol), async (req, res) => {
+    try {
+      const gasto = await crearGasto(DB, req.body, req.body.sucursal_id, req.usuarioToken, drive, null,
+        { fueraDeCaja: { fecha: req.body.fecha } });
+      res.json(gasto);
+    } catch (e) {
+      res.status(400).json({ error: e.message });
+    }
+  });
+
 app.post("/api/gastos", requiereLogin, pantalla("gastos_caja"), requierePermiso("registrar_gastos", resolverPermisosDeRol), async (req, res) => {
   try {
     // Marcar un gasto como pagado desde la CAJA FUERTE baja el dinero
@@ -2493,10 +2514,14 @@ app.put("/api/gastos/:id/origen", requiereLogin, pantalla("gastos_caja"), requie
 
 app.put("/api/gastos/:id/cancelar", requiereLogin, pantalla("gastos_caja"), requierePermiso("cancelar_gastos", resolverPermisosDeRol), (req, res) => {
   try {
-    const alcance = alcanceSucursal(req, resolverPermisosDeRol(req.usuarioToken.rol_id));
-    res.json(cancelarGasto(DB, req.params.id, req.body.motivo, req.usuarioToken, alcance));
+    const permisos = resolverPermisosDeRol(req.usuarioToken.rol_id);
+    const alcance = alcanceSucursal(req, permisos);
+    // Gasto fuera de caja: permiso propio y alcance global, los dos del TOKEN (nunca del cuerpo ni de ?sucursal_id).
+    const puedeFueraDeCaja = Array.isArray(permisos) && permisos.includes("registrar_gasto_fuera_de_caja")
+      && permisos.includes("ver_todas_las_sucursales");
+    res.json(cancelarGasto(DB, req.params.id, req.body.motivo, req.usuarioToken, alcance, { puedeFueraDeCaja }));
   } catch (e) {
-    res.status(400).json({ error: e.message });
+    res.status(e.status === 403 ? 403 : 400).json({ error: e.message });
   }
 });
 
