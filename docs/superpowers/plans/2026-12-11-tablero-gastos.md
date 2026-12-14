@@ -445,6 +445,10 @@ inmanejable).
   renta, nómina o pagos de meses pasados." Envía a `POST /api/gastos/fuera-de-caja`.
 - Los errores del servidor (incluido mes cerrado) se muestran tal cual en el modal; la lista marca los gastos
   `fuera_de_corte` con la etiqueta "Fuera de caja".
+- **Hallazgo de T5 (2026-12-14):** `src/Gastos.jsx:195,200-201,444` convierte `origen` null en CAJON: un gasto
+  fuera de caja saldría bajo "Cajón" y se sumaría al total del filtro Cajón; el formulario de corrección
+  (`:308-309`) propone Cajón. Corregir aquí: filtro y etiqueta "Fuera de caja" propios, sin sumarse a Cajón, y sin
+  botón de corregir origen para `fuera_de_corte`. Solo pantalla: el corte ya lo excluye en el servidor.
 - [ ] `npm run lint:errores` y `npm run build`.
 - [ ] Commit (Claude): `git add src/Gastos.jsx` (y el modal si se crea); `git commit -m "feat: captura de gasto fuera de caja"`.
 
