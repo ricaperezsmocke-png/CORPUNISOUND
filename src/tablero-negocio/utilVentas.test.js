@@ -476,3 +476,29 @@ test("descuento: subir es flecha roja, bajar es verde, cero sin flecha; texto en
     filas[0][col("Estado descuento vs año anterior")]], ["3.00", "-0.75", "Comparable"]);
   assert.equal(filas[1][col("Cambio en puntos de descuento vs mes anterior")], "");
 });
+
+test("csv trae utilidad neta", () => {
+  const cierre = { estado: "abierto", por: null, en: null, motivo: null };
+  const filaGastos = (id) => ({ sucursal_id: id, nombre: `T${id}`, tipo: "fisica", recibe_reparto: true, propios_centavos: "10000",
+    parte_cedis_centavos: "2500", grupos: [], numero_gastos: 1, cierre });
+  const neta = { estado: "pendiente_gastos", utilidad_neta_centavos: "1234", rotulo: "Utilidad neta (con IVA en ventas y costo)" };
+  const base = resumen();
+  const r = { ...base, tiendas: base.tiendas.map((t) => ({ ...t, neta })), total: { ...base.total, neta },
+    gastos: { mes: "2026-12", cierre_permitido: false, tiendas: [filaGastos(1), filaGastos(2), filaGastos(3)],
+      cedis: { ...filaGastos(6), tipo: "cedis", recibe_reparto: false, parte_cedis_centavos: "0" },
+      total: { gastos_centavos: "30000", estado_cierres: "pendiente", pendientes: [1, 2, 3, 6] } } };
+  const { encabezados, filas } = filasCSVVentas(r);
+  assert.ok(encabezados.includes("Utilidad neta (con IVA en ventas y costo)"));
+  assert.ok(encabezados.includes("Parte CEDIS"));
+  for (const f of filas) assert.equal(f.length, encabezados.length);
+  const i = (n) => encabezados.indexOf(n);
+  assert.equal(filas[0][i("Utilidad neta (con IVA en ventas y costo)")], "");
+  assert.equal(filas[0][i("Estado utilidad neta")], "Pendiente de gastos");
+  assert.equal(filas[0][i("Gastos propios")], "100.00");
+  assert.equal(filas.at(-1)[i("Utilidad neta (con IVA en ventas y costo)")], "");
+  assert.equal(filas.at(-1)[i("Estado utilidad neta")], "Pendiente de gastos");
+  // Sin datos de gastos del servidor (respuesta vieja): columnas presentes y vacías, nunca 0.
+  const viejo = filasCSVVentas(resumen());
+  assert.equal(viejo.filas[0][i("Gastos propios")], "");
+  assert.equal(viejo.filas[0][i("Estado utilidad neta")], "Sin dato");
+});
