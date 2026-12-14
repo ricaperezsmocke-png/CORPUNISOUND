@@ -2514,10 +2514,14 @@ app.put("/api/gastos/:id/origen", requiereLogin, pantalla("gastos_caja"), requie
 
 app.put("/api/gastos/:id/cancelar", requiereLogin, pantalla("gastos_caja"), requierePermiso("cancelar_gastos", resolverPermisosDeRol), (req, res) => {
   try {
-    const alcance = alcanceSucursal(req, resolverPermisosDeRol(req.usuarioToken.rol_id));
-    res.json(cancelarGasto(DB, req.params.id, req.body.motivo, req.usuarioToken, alcance));
+    const permisos = resolverPermisosDeRol(req.usuarioToken.rol_id);
+    const alcance = alcanceSucursal(req, permisos);
+    // Gasto fuera de caja: permiso propio y alcance global, los dos del TOKEN (nunca del cuerpo ni de ?sucursal_id).
+    const puedeFueraDeCaja = Array.isArray(permisos) && permisos.includes("registrar_gasto_fuera_de_caja")
+      && permisos.includes("ver_todas_las_sucursales");
+    res.json(cancelarGasto(DB, req.params.id, req.body.motivo, req.usuarioToken, alcance, { puedeFueraDeCaja }));
   } catch (e) {
-    res.status(400).json({ error: e.message });
+    res.status(e.status === 403 ? 403 : 400).json({ error: e.message });
   }
 });
 

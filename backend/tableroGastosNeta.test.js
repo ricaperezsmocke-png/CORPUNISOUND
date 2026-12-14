@@ -152,3 +152,17 @@ test('estado de gastos exige cierres explícitos', () => {
   assert.equal(estadoGastosTienda({ cierreTienda: 'cerrado', cierreCedis: 'abierto', recibeReparto: false }), 'cerrados');
   assert.equal(estadoGastosTienda({ cierreTienda: 'cerrado', cierreCedis: 'desfasado', recibeReparto: true }), 'pendiente');
 });
+
+// Revisión 2026-12-14: si a alguna tienda le faltan ventas SICAR, el total no es «pendiente de costos» sino «sin datos».
+test('total con alguna tienda sin datos de ventas queda sin_datos, nunca cifra', () => {
+  const v = ventas();
+  v.total = { tiendas_sin_datos: [2], utilidad: { estado: 'incompleta', utilidad_centavos: '1500000' } };
+  const r = combinar(prepararDB(), v);
+  assert.equal(r.total.neta.estado, 'sin_datos');
+  assert.equal(r.total.neta.utilidad_neta_centavos, null);
+  v.total = { tiendas_sin_datos: [], utilidad: { estado: 'completa', utilidad_centavos: '2000000' } };
+  assert.equal(combinar(prepararDB(), v).total.neta.estado, 'completa');
+  // Mes en curso: aunque los gastos sigan abiertos, la falta de ventas se dice primero.
+  v.total = { tiendas_sin_datos: ['3'], utilidad: { estado: 'completa', utilidad_centavos: '2000000' } };
+  assert.equal(combinar(prepararDB(), v, new Date('2026-11-20T18:00:00Z')).total.neta.estado, 'sin_datos');
+});

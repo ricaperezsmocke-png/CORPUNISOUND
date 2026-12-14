@@ -70,7 +70,9 @@ function utilidadNetaTienda({ tienda, utilidad, gastos }) {
 }
 
 function netaTotal(total, gastos) {
-  if (total.utilidad?.estado === 'sin_datos') return salidaNeta('sin_datos');
+  // tiendas_sin_datos (tableroVentas.resumirTotal): con una sola tienda sin ventas SICAR el total no se puede conocer.
+  const faltanVentas = Array.isArray(total.tiendas_sin_datos) && total.tiendas_sin_datos.length > 0;
+  if (total.utilidad?.estado === 'sin_datos' || faltanVentas) return salidaNeta('sin_datos');
   if (!gastos.cierre_permitido || gastos.total.estado_cierres !== 'completo') return salidaNeta('pendiente_gastos');
   if (total.utilidad?.estado !== 'completa' || total.utilidad.utilidad_centavos == null) return salidaNeta('pendiente_costos');
   // D-C7: se resta el gasto original una sola vez; nunca se suman de nuevo las partes repartidas.

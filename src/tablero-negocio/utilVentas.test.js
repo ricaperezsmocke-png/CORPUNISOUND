@@ -502,3 +502,20 @@ test("csv trae utilidad neta", () => {
   assert.equal(viejo.filas[0][i("Gastos propios")], "");
   assert.equal(viejo.filas[0][i("Estado utilidad neta")], "Sin dato");
 });
+
+// Revisión 2026-12-14: si el servidor no pudo leer los gastos, el CSV dice por qué (con el folio), no «mes en curso».
+test("csv con gastos ilegibles: el mensaje del servidor en lugar de mes en curso", () => {
+  const mensaje = "No se pudieron leer los gastos del mes: El gasto GA-0042 tiene un monto no válido";
+  const neta = { estado: "pendiente_gastos", utilidad_neta_centavos: null, rotulo: "Utilidad neta (con IVA en ventas y costo)" };
+  const base = resumen();
+  const r = { ...base, mes: "2026-10", tiendas: base.tiendas.map((t) => ({ ...t, neta })), total: { ...base.total, neta },
+    gastos: { error: mensaje } };
+  const { encabezados, filas } = filasCSVVentas(r);
+  const i = (n) => encabezados.indexOf(n);
+  for (const f of [filas[0], filas.at(-1)]) {
+    assert.equal(f[i("Estado de gastos")], mensaje);
+    assert.equal(f[i("Utilidad neta (con IVA en ventas y costo)")], "");
+    assert.equal(f[i("Gastos propios")], "");
+    assert.doesNotMatch(f.join("|"), /Mes en curso|Falta cerrar/);
+  }
+});

@@ -7,7 +7,9 @@ import { comprimirImagen } from "./comprimirImagen";
 import ModalConfirmar from "./ModalConfirmar";
 import ModalPedirTexto from "./ModalPedirTexto";
 import GastoFueraDeCajaModal from "./GastoFueraDeCajaModal.jsx";
-import { filtrarGastosPorOrigen, etiquetaOrigenGasto, puedeCorregirOrigen, puedeCon } from "./tablero-negocio/utilGastos";
+import {
+  filtrarGastosPorOrigen, etiquetaOrigenGasto, puedeCorregirOrigen, puedeCon, puedeCancelarFueraDeCaja,
+} from "./tablero-negocio/utilGastos";
 
 const inputCls = "neu-campo w-full rounded-lg px-2.5 py-1.5 text-sm";
 const FORMAS_PAGO = ["EFECTIVO", "TRANSFERENCIA", "TARJETA"];
@@ -470,7 +472,7 @@ export default function Gastos({ onVolver, permisos, usuario }) {
                         <button type="button" onClick={() => abrirCorreccion(g)}
                           className="text-slate-500 hover:text-[#1a7fe8] px-1" title="Corregir origen">Corregir origen</button>
                       )}
-                      {g.estatus === "activo" && puede("cancelar_gastos") && (
+                      {g.estatus === "activo" && puede("cancelar_gastos") && puedeCancelarFueraDeCaja(g, permisos) && (
                         <button type="button" onClick={() => { setSeleccionado(g); setMotivo(""); setModal("cancelar"); }}
                           className="text-slate-500 hover:text-red-600 px-1" title="Cancelar"><Ban size={15} /></button>
                       )}

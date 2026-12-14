@@ -105,25 +105,60 @@ function notaGastos(t, resumenGastos) {
   return propio;
 }
 
+const ERROR_GASTOS = "No se pudieron leer los gastos";
+const FALTAN_VENTAS = "Faltan ventas de alguna tienda";
+
+/**
+ * Si el servidor no pudo leer los gastos (/ventas responde gastos: { error }), el mensaje con el folio culpable; si no,
+ * null. Sin esto la pantalla decía «Mes en curso» o «Falta cerrar los gastos» aunque el mes fuera pasado.
+ */
+function errorDeGastos(g) {
+  if (!g || !Object.hasOwn(g, "error") || g.error == null || g.error === false) return null;
+  const mensaje = typeof g.error === "string" ? g.error.trim() : "";
+  if (!mensaje) return ERROR_GASTOS;
+  return mensaje.startsWith(ERROR_GASTOS) ? mensaje : `${ERROR_GASTOS}: ${mensaje}`;
+}
+
+/** Con los gastos ilegibles, la neta pendiente de gastos no dice «falta cerrar»: dice que no se pudieron leer. */
+function netaConError(neta, error) {
+  const p = presentarNeta(neta);
+  return error && neta?.estado === "pendiente_gastos" ? { ...p, titulo: ERROR_GASTOS } : p;
+}
+
+/**
+ * Neta del renglón de total. Con alguna tienda sin ventas SICAR (tiendas_sin_datos) el servidor la manda «sin_datos»;
+ * para el total eso se dice «Faltan ventas de alguna tienda» y cuáles. Sin ventas de ninguna tienda, «Sin datos de ventas».
+ */
+function netaDelTotal(resumen, error) {
+  const neta = resumen?.total?.neta;
+  const faltan = Array.isArray(resumen?.total?.tiendas_sin_datos) ? resumen.total.tiendas_sin_datos : [];
+  const tiendas = resumen?.tiendas || [];
+  if (neta?.estado !== "sin_datos" || !faltan.length || faltan.length >= tiendas.length) return netaConError(neta, error);
+  const nombres = faltan.map((id) => tiendas.find((t) => mismoId(t.sucursal_id, id))?.nombre || `Tienda ${id}`);
+  return { texto: FALTAN_VENTAS, titulo: `Sin ventas SICAR de: ${nombres.join(", ")}`, conocida: false };
+}
 /** Lo que la tabla de ventas pinta de gastos y utilidad neta, por tienda y para el total. */
 export function presentarGastosDeVentas(resumen) {
   const g = resumen?.gastos || null;
+  const error = errorDeGastos(g);
   const porTienda = new Map();
   for (const t of resumen?.tiendas || []) {
     const fila = g?.tiendas?.find((x) => mismoId(x.sucursal_id, t.sucursal_id)) || null;
-    porTienda.set(t.sucursal_id, { ...presentarGastosTienda(fila), nota: notaGastos(fila, g), neta: presentarNeta(t.neta) });
+    porTienda.set(t.sucursal_id, { ...presentarGastosTienda(fila), nota: error || notaGastos(fila, g), neta: netaConError(t.neta, error) });
   }
   const total = {
     propios: g ? pesos(g.total?.gastos_centavos) : SIN_DATO,
-    parteCedis: g ? "Incluida en el total" : SIN_DATO,
+    parteCedis: g && !error ? "Incluida en el total" : SIN_DATO,
     nota: g ? textoEstadoCierres(g) : null,
-    neta: presentarNeta(resumen?.total?.neta),
+    neta: netaDelTotal(resumen, error),
     grupos: [], numero: null, cierre: presentarCierre(null),
   };
-  return { porTienda, total };
+  return { porTienda, total, error };
 }
 
 function textoEstadoCierres(g) {
+  const error = errorDeGastos(g);
+  if (error) return error;
   if (!g.cierre_permitido) return "Mes en curso: puede cambiar";
   return g.total?.estado_cierres === "completo" ? "Todas cerradas" : "Pendiente";
 }
@@ -167,6 +202,8 @@ const netaCSV = (neta) => (neta?.estado === "completa" ? pesosPlanos(neta.utilid
 /** Celdas de gastos para el renglón de una tienda del CSV de ventas, en el orden de ENCABEZADOS_CSV_GASTOS. */
 export function celdasCSVGastos(resumen, t) {
   const g = resumen?.gastos;
+  const error = errorDeGastos(g);
+  if (error) return ["", "", netaCSV(t?.neta), error, estadoNetaCSV(t?.neta)];
   const fila = g?.tiendas?.find((x) => mismoId(x.sucursal_id, t?.sucursal_id));
   if (!fila) return ["", "", netaCSV(t?.neta), SIN_DATO, estadoNetaCSV(t?.neta)];
   const parte = fila.recibe_reparto ? pesosPlanos(fila.parte_cedis_centavos) : "";
@@ -177,8 +214,10 @@ export function celdasCSVGastos(resumen, t) {
 export function celdasCSVGastosTotal(resumen) {
   const g = resumen?.gastos;
   const neta = resumen?.total?.neta;
-  if (!g) return ["", "", netaCSV(neta), SIN_DATO, estadoNetaCSV(neta)];
-  return [pesosPlanos(g.total?.gastos_centavos), "", netaCSV(neta), textoEstadoCierres(g), estadoNetaCSV(neta)];
+  const total = netaDelTotal(resumen, null);
+  const estadoNeta = total.texto === FALTAN_VENTAS ? FALTAN_VENTAS : estadoNetaCSV(neta);
+  if (!g) return ["", "", netaCSV(neta), SIN_DATO, estadoNeta];
+  return [pesosPlanos(g.total?.gastos_centavos), "", netaCSV(neta), textoEstadoCierres(g), estadoNeta];
 }
 
 // ── Pantalla de Gastos ─────────────────────────────────────────────────────────────────────────────────────────
@@ -200,6 +239,15 @@ export function etiquetaOrigenGasto(g) {
   if (fueraDeCaja(g)) return "Fuera de caja";
   if (g?.forma_pago !== "EFECTIVO") return "—";
   return (g.origen || "CAJON") === "CAJA_FUERTE" ? "Caja fuerte" : "Cajón";
+}
+
+/**
+ * Botón de cancelar: un gasto fuera de caja pide además registrar_gasto_fuera_de_caja y ver_todas_las_sucursales (el
+ * servidor responde 403 sin ellos). Falla cerrando: sin arreglo de permisos no se ofrece. Un gasto normal no pide más.
+ */
+export function puedeCancelarFueraDeCaja(g, permisos) {
+  if (!fueraDeCaja(g)) return true;
+  return puedeCon(permisos, "registrar_gasto_fuera_de_caja") && puedeCon(permisos, "ver_todas_las_sucursales");
 }
 
 /** Un gasto fuera de caja no tiene origen de caja que corregir (el servidor también lo rechaza). */

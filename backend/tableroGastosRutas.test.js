@@ -218,3 +218,26 @@ test('ventas sigue respondiendo si los gastos no se pueden leer; la neta queda p
   assert.equal(r.datos.total.neta.estado, 'pendiente_gastos');
   assert.match(r.datos.gastos.error, /GA-0009/);
 });
+
+// Revisión 2026-12-14: si un gasto no se puede leer, el 503 dice cuál (folio), igual que /ventas; no un mensaje genérico.
+test('consulta con un gasto ilegible responde 503 con el folio culpable y no escribe', async t => {
+  const { registrarRutasTableroGastos } = require('./tableroGastosRutas');
+  const DB = construirDBPrueba();
+  DB.gastos.gastos.push({ id: 9, folio: 'GA-0009', sucursal_id: 1, fecha: '2026-11-15', monto: '10.005', estatus: 'activo' });
+  const mini = express();
+  mini.use(express.json());
+  const paso = (req, res, next) => next();
+  const guardados = [];
+  registrarRutasTableroGastos(mini, { obtenerDB: () => DB, guardar: db => guardados.push(db),
+    requiereLogin: paso, permisoVer: paso, permisoCerrar: paso, global: paso, reloj: () => new Date('2026-12-14T18:00:00Z'),
+    mantenimiento: { estaActivo: () => false } });
+  const url = await escuchar(t, mini);
+  const antes = structuredClone(DB);
+  const r = await pedir(null, `${RUTA}?mes=2026-11`, undefined, url);
+  assert.equal(r.status, 503, JSON.stringify(r.datos));
+  assert.match(r.datos.error, /^No se pudieron leer los gastos del mes: /);
+  assert.match(r.datos.error, /GA-0009/);
+  assert.equal(r.cache, 'no-store');
+  assert.deepEqual(DB, antes);
+  assert.equal(guardados.length, 0);
+});

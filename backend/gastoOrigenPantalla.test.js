@@ -303,3 +303,21 @@ test("si el servidor rechaza por un corte posterior, muestra su mensaje intacto 
   assert.equal(ui.DB.gastos.gasto_movimientos.length, 0);
   assert.equal(ui.encontrar((n) => n.type === "form" && n.props.id === "form-origen-gasto").length, 1);
 });
+
+// Revisión 2026-12-14: el botón de cancelar un gasto fuera de caja solo aparece con su permiso y alcance global.
+const accionesCancelar = (ui) => ui.encontrar((n) => n.type === "button" && n.props.title === "Cancelar");
+const FUERA = { origen: null, caja_id: null, fuera_de_corte: true };
+
+test("un gasto fuera de caja no ofrece cancelar al gerente con solo cancelar_gastos", async () => {
+  const ui = await prepararPantalla({ gastos: [{}, FUERA] });
+  assert.match(ui.texto(), /GAS-2/);
+  assert.equal(accionesCancelar(ui).length, 1);
+  const sinGlobal = await prepararPantalla({ gastos: [FUERA], permisos: [...PERMISOS, "registrar_gasto_fuera_de_caja"] });
+  assert.equal(accionesCancelar(sinGlobal).length, 0);
+});
+
+test("con permiso de fuera de caja y alcance global sí ofrece cancelar el gasto fuera de caja", async () => {
+  const ui = await prepararPantalla({ gastos: [FUERA],
+    permisos: [...PERMISOS, "registrar_gasto_fuera_de_caja", "ver_todas_las_sucursales"] });
+  assert.equal(accionesCancelar(ui).length, 1);
+});

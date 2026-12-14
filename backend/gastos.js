@@ -217,8 +217,22 @@ async function crearGasto(DB, datos, sucursalId, usuario, drive, cajaId, opcione
 }
 
 /** Cancela SIN borrar: el registro y su comprobante en Drive se conservan. */
-function cancelarGasto(DB, id, motivo, usuario, alcance) {
+const MENSAJE_CANCELAR_FUERA_DE_CAJA = "Este gasto se registró fuera de caja: solo quien tiene permiso de gastos fuera de caja"
+  + " y ve todas las sucursales puede cancelarlo.";
+
+/**
+ * `opciones.puedeFueraDeCaja` lo calcula la ruta SOLO del token (registrar_gasto_fuera_de_caja + ver_todas_las_sucursales).
+ * Un gasto fuera de caja no salió de ningún cajón: cancelarlo cambia la utilidad neta de un mes que quizá ya se cerró,
+ * así que un gerente con cancelar_gastos no basta (decisión de Victor, 2026-12-14). Falla cerrando: sin `true` explícito
+ * no se cancela, y la marca se lee con cualquier valor verdadero. Se valida antes de tocar nada.
+ */
+function cancelarGasto(DB, id, motivo, usuario, alcance, opciones = {}) {
   const gasto = buscarConGuardia(DB, id, alcance);
+  if (gasto.fuera_de_corte && opciones?.puedeFueraDeCaja !== true) {
+    const error = new Error(MENSAJE_CANCELAR_FUERA_DE_CAJA);
+    error.status = 403;
+    throw error;
+  }
   if (gasto.estatus === "cancelado") throw new Error("Ese gasto ya está cancelado");
 
   const limpio = (motivo || "").trim();

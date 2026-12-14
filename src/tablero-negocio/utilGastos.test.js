@@ -4,6 +4,7 @@ import {
   ROTULO_NETA, AVISO_GASTOS, MES_EN_CURSO_TEXTO, presentarNeta, presentarGastosTienda, presentarGastosDeVentas, filasCierre,
   presentarHistorialCierres, puedeCon, motivoReaperturaValido, celdasCSVGastos, celdasCSVGastosTotal, ENCABEZADOS_CSV_GASTOS,
   filtrarGastosPorOrigen, etiquetaOrigenGasto, puedeCorregirOrigen, sucursalesParaFueraDeCaja, fechaMinimaFueraDeCaja,
+  puedeCancelarFueraDeCaja,
 } from "./utilGastos.js";
 
 const cierre = (estado, extra = {}) => ({ estado, por: null, en: null, motivo: null, ...extra });
@@ -168,4 +169,60 @@ test("fuera de caja: sin MercadoLibre y fecha minima 24 meses", () => {
   assert.deepEqual(s.map((x) => x.nombre), ["Ocosingo", "CEDIS"]);
   assert.deepEqual(sucursalesParaFueraDeCaja(null), []);
   assert.equal(fechaMinimaFueraDeCaja("2026-12-14"), "2024-12-14");
+});
+
+test("cancelar un gasto fuera de caja: permiso propio y alcance global, falla cerrando", () => {
+  const fuera = { id: 1, fuera_de_corte: true };
+  const normal = { id: 2, origen: "CAJON" };
+  const ambos = ["cancelar_gastos", "registrar_gasto_fuera_de_caja", "ver_todas_las_sucursales"];
+  assert.equal(puedeCancelarFueraDeCaja(fuera, ambos), true);
+  assert.equal(puedeCancelarFueraDeCaja(fuera, ["cancelar_gastos", "registrar_gasto_fuera_de_caja"]), false);
+  assert.equal(puedeCancelarFueraDeCaja(fuera, ["cancelar_gastos", "ver_todas_las_sucursales"]), false);
+  assert.equal(puedeCancelarFueraDeCaja(fuera, null), false);
+  assert.equal(puedeCancelarFueraDeCaja(fuera, undefined), false);
+  // Los gastos normales no piden nada extra: la regla de cancelar_gastos sigue donde estaba.
+  assert.equal(puedeCancelarFueraDeCaja(normal, ["cancelar_gastos"]), true);
+  assert.equal(puedeCancelarFueraDeCaja(normal, null), true);
+});
+
+// Revisión 2026-12-14: gastos ilegibles. Nunca «Mes en curso» ni «Falta cerrar» si el mes es pasado: se dice el error con su folio.
+test("gastos que no se pueden leer: se pinta el error del servidor, nunca cifra ni mes en curso", () => {
+  const mensaje = "No se pudieron leer los gastos del mes: El gasto GA-0042 tiene un monto no válido";
+  const resumen = { mes: "2026-10", tiendas: [{ sucursal_id: 1, neta: neta("pendiente_gastos") }, { sucursal_id: 2, neta: neta("sin_datos") }],
+    total: { tiendas_sin_datos: [], neta: neta("pendiente_gastos") }, gastos: { error: mensaje } };
+  const g = presentarGastosDeVentas(resumen);
+  assert.equal(g.error, mensaje);
+  for (const x of [g.porTienda.get(1), g.total]) {
+    assert.equal(x.nota, mensaje);
+    assert.equal(x.neta.conocida, false);
+    assert.doesNotMatch(`${x.neta.texto} ${x.neta.titulo}`, /\$|Falta cerrar|Mes en curso/);
+    assert.equal(x.propios, "Sin dato");
+  }
+  assert.equal(g.porTienda.get(1).neta.titulo, "No se pudieron leer los gastos");
+  assert.equal(g.porTienda.get(2).neta.texto, "Sin datos de ventas");
+  // Un error sin el encabezado se completa; uno que no es texto no se inventa.
+  assert.equal(presentarGastosDeVentas({ tiendas: [], total: {}, gastos: { error: "GA-7 sin monto" } }).error,
+    "No se pudieron leer los gastos: GA-7 sin monto");
+  assert.equal(presentarGastosDeVentas({ tiendas: [], total: {}, gastos: { error: {} } }).error, "No se pudieron leer los gastos");
+  assert.equal(presentarGastosDeVentas({ tiendas: [], total: {}, gastos: gastos() }).error, null);
+  const csv = celdasCSVGastos(resumen, resumen.tiendas[0]);
+  assert.deepEqual(csv, ["", "", "", mensaje, "Pendiente de gastos"]);
+  assert.deepEqual(celdasCSVGastosTotal(resumen), ["", "", "", mensaje, "Pendiente de gastos"]);
+});
+
+// Revisión 2026-12-14: total con alguna tienda sin ventas SICAR (el servidor manda neta sin_datos y tiendas_sin_datos).
+test("total con tienda sin ventas: dice cuáles faltan, nunca cifra", () => {
+  const tiendas = [{ sucursal_id: 1, nombre: "Ocosingo", neta: neta("pendiente_costos") }, { sucursal_id: 2, nombre: "Yajalón",
+    neta: neta("sin_datos") }];
+  const r = { tiendas, total: { tiendas_sin_datos: [2], neta: neta("sin_datos", "999") }, gastos: gastos() };
+  const t = presentarGastosDeVentas(r).total.neta;
+  assert.deepEqual(t, { texto: "Faltan ventas de alguna tienda", titulo: "Sin ventas SICAR de: Yajalón", conocida: false });
+  assert.equal(celdasCSVGastosTotal(r)[4], "Faltan ventas de alguna tienda");
+  assert.equal(celdasCSVGastosTotal(r)[2], "");
+  // Si no hay ventas de ninguna tienda, sigue diciendo «Sin datos de ventas».
+  const todas = { ...r, total: { tiendas_sin_datos: [1, 2], neta: neta("sin_datos") } };
+  assert.equal(presentarGastosDeVentas(todas).total.neta.texto, "Sin datos de ventas");
+  assert.equal(celdasCSVGastosTotal(todas)[4], "Sin datos de ventas");
+  // La fila de una tienda sin ventas no cambia.
+  assert.equal(presentarGastosDeVentas(r).porTienda.get(2).neta.texto, "Sin datos de ventas");
 });

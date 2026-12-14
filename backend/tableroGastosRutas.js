@@ -32,7 +32,8 @@ function registrarRutasTableroGastos(app, { obtenerDB, guardar, requiereLogin, p
       return res.json({ ...consultarGastosMes(DB, { mes, ahora }), historial: historialCierres(DB, { mes }) });
     } catch (e) {
       console.error('TABLERO_GASTOS_FALLO', e.message);
-      return res.status(503).json({ error: 'No se pudieron leer los gastos. Intenta de nuevo.' });
+      // Mismo texto que /ventas (tableroVentasRutas): el mensaje trae el folio del gasto culpable para poder corregirlo.
+      return res.status(503).json({ error: `No se pudieron leer los gastos del mes: ${e.message}` });
     }
   });
 
