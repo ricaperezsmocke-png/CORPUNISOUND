@@ -1,9 +1,11 @@
 /** Bitácora de cierres de gastos: los eventos anteriores nunca se modifican ni se eliminan. */
-const { gastosDelMes, rangoDelMes } = require('./tableroGastos');
+const { gastosDelMes, rangoDelMes, sucursalesDelMes } = require('./tableroGastos');
 const { tipoDeTienda } = require('./tableroInventario');
 const { fechaLocal } = require('./fechas');
 
 function asegurarCierresGastos(db) {
+  // Igual que cuenta_comun en reconciliarTrasRestaurar: sin colección de gastos no se inventa una a medias.
+  if (!db.gastos) return;
   if (db.gastos.cierres === undefined) db.gastos.cierres = [];
   if (db.gastos.ultimo_id_cierre === undefined) db.gastos.ultimo_id_cierre = 0;
 }
@@ -55,6 +57,18 @@ function mesCerrado(DB, sucursalId, fecha) {
   return estadoCierre(DB, sucursalId, fecha.slice(0, 7)).estado !== 'abierto';
 }
 
+/**
+ * Las virtuales (MercadoLibre) no se cierran (D-C7), pero su gasto entra al total del negocio. Su mes cuenta como
+ * cerrado cuando ya terminó y TODAS las sucursales no virtuales que exige el total (las de consultarGastosMes)
+ * están cerradas o desfasadas. Reabrir cualquiera lo desbloquea.
+ */
+function mesCerradoParaVirtual(DB, fecha, ahora = new Date()) {
+  const mes = fecha.slice(0, 7);
+  if (mes >= fechaLocal(ahora).slice(0, 7)) return false;
+  const exigidas = sucursalesDelMes(DB.pos.sucursales, gastosDelMes(DB, mes), mes).filter(id => tipoDeTienda(id) !== 'virtual');
+  return exigidas.length > 0 && exigidas.every(id => estadoCierre(DB, id, mes).estado !== 'abierto');
+}
+
 function anexarEvento(DB, sucursalId, mes, accion, motivo, usuario, ahora) {
   const foto = fotoDelMes(DB, sucursalId, mes);
   const fechaHora = ahora.toISOString();
@@ -100,5 +114,5 @@ function historialCierres(DB, { mes, sucursal_id }) {
 }
 
 module.exports = {
-  asegurarCierresGastos, estadoCierre, mesCerrado, cerrarGastosMes, reabrirGastosMes, historialCierres,
+  asegurarCierresGastos, estadoCierre, mesCerrado, mesCerradoParaVirtual, cerrarGastosMes, reabrirGastosMes, historialCierres,
 };

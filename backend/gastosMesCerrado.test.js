@@ -141,3 +141,91 @@ test("cierre desfasado sigue bloqueando la cancelación", () => {
   assert.throws(() => cancelarGasto(DB, gasto.id, "Duplicado", USUARIO, ALCANCE), /ya están cerrados/);
   assert.deepEqual(DB.gastos, antes);
 });
+
+// M1: MercadoLibre (5) no se cierra (D-C7); su mes queda cerrado cuando todas las tiendas que exige el total lo están.
+const CIERRE = new Date("2026-12-10T18:00:00Z");
+function prepararVirtualTodoCerrado() {
+  const DB = construirDBPrueba();
+  DB.pos.cortes_caja = [];
+  const gasto = {
+    id: 1, folio: "GA-0001", sucursal_id: 5, fecha: "2026-11-10",
+    fecha_hora: "2026-11-10T18:00:00.000Z", monto: 300,
+    categoria_id: datosBase(DB).categoria_id, estatus: "activo", motivo_cancelacion: null,
+    origen: "CAJON", caja_id: null, corte_id: null,
+  };
+  DB.gastos.gastos.push(gasto);
+  for (const id of [1, 2, 3, 4, 6]) {
+    cerrarGastosMes(DB, { sucursal_id: id, mes: "2026-11", confirmar_sin_gastos: true }, USUARIO, CIERRE);
+  }
+  return { DB, gasto };
+}
+
+test("virtual: con todas las tiendas cerradas no se cancela su gasto del mes", () => {
+  const { DB, gasto } = prepararVirtualTodoCerrado();
+  const antes = structuredClone(DB.gastos);
+  assert.throws(() => cancelarGasto(DB, gasto.id, "Duplicado", USUARIO, ALCANCE), {
+    message: "Los gastos de 2026-11 ya están cerrados en todas las tiendas. Pide que se reabra alguna tienda de ese mes "
+      + "(con motivo) antes de registrar o cancelar gastos de MercadoLibre.",
+  });
+  assert.equal(gasto.estatus, "activo");
+  assert.deepEqual(DB.gastos, antes);
+});
+
+test("virtual: un cierre desfasado también cuenta como cerrado", () => {
+  const { DB, gasto } = prepararVirtualTodoCerrado();
+  DB.gastos.gastos.push({ ...gasto, id: 2, folio: "GA-0002", sucursal_id: 1 });
+  assert.throws(() => cancelarGasto(DB, gasto.id, "Duplicado", USUARIO, ALCANCE), /cerrados en todas las tiendas/);
+  assert.equal(gasto.estatus, "activo");
+});
+
+test("virtual: reabrir cualquier tienda desbloquea la cancelación", () => {
+  const { DB, gasto } = prepararVirtualTodoCerrado();
+  reabrirGastosMes(DB, { sucursal_id: 2, mes: "2026-11", motivo: "Corregir MercadoLibre" }, USUARIO, CIERRE);
+  cancelarGasto(DB, gasto.id, "Duplicado", USUARIO, ALCANCE);
+  assert.equal(gasto.estatus, "cancelado");
+});
+
+test("virtual: con una tienda sin cerrar se cancela", () => {
+  const DB = construirDBPrueba();
+  const gasto = { id: 1, folio: "GA-0001", sucursal_id: 5, fecha: "2026-11-10", fecha_hora: "2026-11-10T18:00:00.000Z",
+    monto: 300, categoria_id: datosBase(DB).categoria_id, estatus: "activo", origen: "CAJON", caja_id: null, corte_id: null };
+  DB.gastos.gastos.push(gasto);
+  for (const id of [1, 2, 3, 6]) {
+    cerrarGastosMes(DB, { sucursal_id: id, mes: "2026-11", confirmar_sin_gastos: true }, USUARIO, CIERRE);
+  }
+  cancelarGasto(DB, gasto.id, "Duplicado", USUARIO, ALCANCE);
+  assert.equal(gasto.estatus, "cancelado");
+});
+
+test("virtual: el mes en curso no se bloquea aunque haya cierres sembrados", async () => {
+  const DB = construirDBPrueba();
+  const mes = fechaLocal().slice(0, 7);
+  DB.gastos.cierres = [1, 2, 3, 4, 6].map((id, i) => ({
+    id: i + 1, sucursal_id: id, mes, accion: "cierre", fecha_hora: new Date().toISOString(),
+    usuario_id: USUARIO.id, usuario: USUARIO.nombre, motivo: null, total_centavos: "0", numero_gastos: 0, gastos_ids: [],
+  }));
+  DB.gastos.ultimo_id_cierre = 5;
+  const gasto = await crearGasto(DB, datosBase(DB), 5, USUARIO, driveFalso());
+  assert.equal(gasto.sucursal_id, 5);
+  cancelarGasto(DB, gasto.id, "Duplicado", USUARIO, ALCANCE);
+  assert.equal(gasto.estatus, "cancelado");
+});
+
+// B1: el candado se vuelve a revisar después de la subida a Drive.
+test("si el mes se cierra durante la subida a Drive el gasto no se guarda", async () => {
+  const DB = construirDBPrueba();
+  DB.pos.cortes_caja = [];
+  const drive = driveFalso();
+  const subir = drive.subirArchivoADrive;
+  drive.subirArchivoADrive = async (...args) => {
+    cerrarGastosMes(DB, { sucursal_id: 1, mes: "2026-11", confirmar_sin_gastos: true }, USUARIO, CIERRE);
+    return subir(...args);
+  };
+  const movimientos = structuredClone(DB.gastos.gasto_movimientos);
+  await assert.rejects(() => crearGasto(DB, datosBase(DB), 1, USUARIO, drive, null, {
+    fueraDeCaja: { fecha: "2026-11-15" }, ahora: new Date("2026-12-14T18:00:00Z"),
+  }), { message: mensaje("2026-11", "Ocosingo") });
+  assert.deepEqual(drive.llamadas, ["carpeta", "archivo"]);
+  assert.deepEqual(DB.gastos.gastos, []);
+  assert.deepEqual(DB.gastos.gasto_movimientos, movimientos);
+});

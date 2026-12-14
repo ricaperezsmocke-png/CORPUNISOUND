@@ -275,3 +275,10 @@ test("restaurar una foto con un plan pendiente lo deja fallido y no deja la IA c
   assert.match(db.pos.planes_ia[0].error, /Interrumpido/);
   assert.strictEqual(db.pos.planes_ia[1].estado, "borrador");
 });
+
+test('restaurar una base sin colección de gastos no truena ni la inventa a medias', () => {
+  const DB = fotoVieja();
+  delete DB.gastos;
+  assert.doesNotThrow(() => reconciliarTrasRestaurar(DB));
+  assert.strictEqual(DB.gastos, undefined);
+});

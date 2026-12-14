@@ -200,3 +200,21 @@ test('ventas sin obtenerGastosMes conserva la respuesta previa completa', async 
   assert.equal(r.status, 200);
   assert.deepEqual(r.datos, consultarVentasMes(sqlite, { mes: '2026-11', ahora, sucursales }));
 });
+
+test('ventas sigue respondiendo si los gastos no se pueden leer; la neta queda pendiente_gastos', async t => {
+  const mini = express();
+  const paso = (req, res, next) => next();
+  const ahora = new Date('2026-12-14T18:00:00Z');
+  const sucursales = [{ id: 1, nombre: 'Ocosingo' }];
+  registrarRutasTableroVentas(mini, { obtenerSqlite: () => sqlite, obtenerSucursales: () => sucursales,
+    requiereLogin: paso, permiso: paso, global: paso, reloj: () => ahora,
+    obtenerGastosMes: () => { throw new Error('Gasto GA-0009 (id 9) con monto 10.005: dos decimales'); } });
+  const url = await escuchar(t, mini);
+  const r = await pedir(null, '/api/tablero-negocio/ventas?mes=2026-11', undefined, url);
+  assert.equal(r.status, 200, JSON.stringify(r.datos));
+  const ventas = consultarVentasMes(sqlite, { mes: '2026-11', ahora, sucursales });
+  assert.deepEqual(r.datos.tiendas.map(x => x.ventas ?? null), ventas.tiendas.map(x => x.ventas ?? null));
+  assert.equal(r.datos.tiendas.find(x => x.sucursal_id === 1).neta.estado, 'pendiente_gastos');
+  assert.equal(r.datos.total.neta.estado, 'pendiente_gastos');
+  assert.match(r.datos.gastos.error, /GA-0009/);
+});

@@ -45,7 +45,13 @@ function gastosDelMes(DB, mes) {
   const porSucursal = new Map();
   for (const gasto of DB.gastos.gastos) {
     if (gasto.estatus !== 'activo' || !(gasto.fecha >= desde && gasto.fecha <= hasta)) continue;
-    const centavos = centavosDeMonto(gasto.monto);
+    let centavos;
+    try {
+      centavos = centavosDeMonto(gasto.monto);
+    } catch (e) {
+      // La regla no cambia (falla cerrando); solo se dice qué gasto corregir.
+      throw new Error(`Gasto ${gasto.folio ?? 's/folio'} (id ${gasto.id}) con monto ${JSON.stringify(gasto.monto)}: ${e.message}`);
+    }
     const sucursalId = Number(gasto.sucursal_id);
     const hoja = categorias.get(Number(gasto.categoria_id));
     const grupoId = hoja?.categoria_padre_id == null ? null : Number(hoja.categoria_padre_id);
@@ -66,6 +72,18 @@ function gastosDelMes(DB, mes) {
     grupo.centavos += centavos;
   }
   return porSucursal;
+}
+
+/**
+ * Sucursales que lleva el tablero del mes: las no virtuales dadas de alta a esa fecha y cualquiera con gastos.
+ * Única fuente para la lista de consultarGastosMes y para el candado de las virtuales (mesCerradoParaVirtual).
+ */
+function sucursalesDelMes(sucursales, porSucursal, mes) {
+  const { hasta } = rangoDelMes(mes);
+  const ids = new Set(sucursales.filter(s => tipoDeTienda(Number(s.id)) !== 'virtual'
+    && (s.fecha_alta == null || s.fecha_alta <= hasta)).map(s => Number(s.id)));
+  for (const id of porSucursal.keys()) ids.add(id);
+  return [...ids].sort((a, b) => a - b);
 }
 
 function tiendasConReparto(sucursales, mes) {
@@ -93,5 +111,5 @@ function repartirCedis(totalCentavos, ids) {
 
 module.exports = {
   SUCURSAL_CEDIS, SUCURSALES_SIN_REPARTO,
-  centavosDeMonto, rangoDelMes, gastosDelMes, tiendasConReparto, repartirCedis,
+  centavosDeMonto, rangoDelMes, gastosDelMes, sucursalesDelMes, tiendasConReparto, repartirCedis,
 };

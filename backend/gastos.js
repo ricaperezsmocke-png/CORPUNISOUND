@@ -19,7 +19,7 @@ const { esDeLaEraSellada } = require("./corteEpoca");
 const { fechaLocal } = require("./fechas");
 const { resolverCajaDeSucursal } = require("./cajas");
 const { exigirImporte } = require("./importes");
-const { mesCerrado } = require("./tableroGastosCierres");
+const { mesCerrado, mesCerradoParaVirtual } = require("./tableroGastosCierres");
 const { tipoDeTienda } = require("./tableroInventario");
 
 const FORMAS_PAGO_GASTO = ["EFECTIVO", "TRANSFERENCIA", "TARJETA"];
@@ -74,9 +74,16 @@ function buscarConGuardia(DB, id, alcance) {
   return gasto;
 }
 
-function exigirMesAbierto(DB, sucursalId, fecha) {
-  if (!mesCerrado(DB, sucursalId, fecha)) return;
+function exigirMesAbierto(DB, sucursalId, fecha, ahora) {
   const tienda = DB.pos.sucursales.find(s => Number(s.id) === Number(sucursalId));
+  if (tipoDeTienda(Number(sucursalId)) === "virtual") {
+    if (!mesCerradoParaVirtual(DB, fecha, ahora)) return;
+    throw new Error(
+      `Los gastos de ${fecha.slice(0, 7)} ya están cerrados en todas las tiendas. Pide que se reabra alguna tienda de ese mes `
+      + `(con motivo) antes de registrar o cancelar gastos de ${tienda?.nombre || sucursalId}.`
+    );
+  }
+  if (!mesCerrado(DB, sucursalId, fecha)) return;
   throw new Error(
     `Los gastos de ${fecha.slice(0, 7)} de ${tienda?.nombre || sucursalId} ya están cerrados. `
     + "Pide que se reabra el mes (con motivo) antes de registrar o cancelar."
@@ -92,6 +99,11 @@ function exigirMesAbierto(DB, sucursalId, fecha) {
  */
 async function crearGasto(DB, datos, sucursalId, usuario, drive, cajaId, opciones = {}) {
   const fueraDeCaja = opciones.fueraDeCaja;
+  // Mismo criterio que sucursalValida (tableroGastosRutas.js): Number() convertiría true, [3] o "0x3".
+  if (fueraDeCaja && !((typeof sucursalId === "number" && Number.isInteger(sucursalId) && sucursalId > 0)
+    || (typeof sucursalId === "string" && /^[1-9]\d{0,8}$/.test(sucursalId)))) {
+    throw new Error("La sucursal debe existir, ser un entero positivo y no ser virtual");
+  }
   const categoria = buscarHojaActiva(DB, datos.categoria_id);
 
   const concepto = (datos.concepto || "").trim();
@@ -149,7 +161,7 @@ async function crearGasto(DB, datos, sucursalId, usuario, drive, cajaId, opcione
     const minima = `${Number(hoy.slice(0, 4)) - 2}${hoy.slice(4)}`;
     if (fecha > hoy || fecha < minima) throw new Error("La fecha debe estar entre hoy y 24 meses atrás");
   }
-  exigirMesAbierto(DB, sucursal_id, fecha);
+  exigirMesAbierto(DB, sucursal_id, fecha, opciones.ahora);
 
   // Reserva el id/folio de forma SÍNCRONA, antes de cualquier `await`: es lo
   // único que evita que dos capturas casi simultáneas (de sucursales
@@ -168,6 +180,9 @@ async function crearGasto(DB, datos, sucursalId, usuario, drive, cajaId, opcione
   if (!subido || !subido.id || !subido.webViewLink) {
     throw new Error("Drive no confirmó la subida del comprobante — inténtalo de nuevo");
   }
+  // Pudieron cerrar el mes mientras subía el comprobante. Igual que una falla de Drive: el folio reservado queda
+  // sin usar, el archivo queda en Drive y no se escribe gasto ni bitácora.
+  exigirMesAbierto(DB, sucursal_id, fecha, opciones.ahora);
 
   const gasto = {
     id: nuevoId,

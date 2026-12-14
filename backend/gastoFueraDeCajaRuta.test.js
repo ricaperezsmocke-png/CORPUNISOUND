@@ -100,3 +100,23 @@ test('pantalla apagada bloquea la ruta', async () => {
     assert.equal(r.cuerpo.codigo, 'PANTALLA_APAGADA');
   } finally { app.DB.pos.pantallas_caja = previo; }
 });
+
+// B2: solo entero positivo como número o texto de solo dígitos; Number() no debe convertir lo demás.
+for (const sucursal_id of [true, [3], '0x3', 1.5, '1a']) {
+  test(`sucursal no válida rechaza sin guardar: ${JSON.stringify(sucursal_id)}`, async () => {
+    const antes = structuredClone(app.DB.gastos);
+    const llamadasAntes = llamadas;
+    const r = await enviar(tokens.autorizado, '/fuera-de-caja', { sucursal_id });
+    assert.equal(r.status, 400, JSON.stringify(r.cuerpo));
+    assert.deepEqual(app.DB.gastos, antes);
+    assert.equal(llamadas, llamadasAntes);
+  });
+}
+
+for (const sucursal_id of [1, '1']) {
+  test(`sucursal válida se acepta: ${JSON.stringify(sucursal_id)}`, async () => {
+    const r = await enviar(tokens.autorizado, '/fuera-de-caja', { sucursal_id });
+    assert.equal(r.status, 200, JSON.stringify(r.cuerpo));
+    assert.equal(r.cuerpo.sucursal_id, 1);
+  });
+}

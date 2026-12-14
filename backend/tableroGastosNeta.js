@@ -1,5 +1,5 @@
 /** Composición de gastos, cierres y ventas. Separada para evitar el ciclo gastos -> cierres -> gastos. */
-const { gastosDelMes, rangoDelMes, tiendasConReparto, repartirCedis, SUCURSAL_CEDIS } = require('./tableroGastos');
+const { gastosDelMes, rangoDelMes, sucursalesDelMes, tiendasConReparto, repartirCedis, SUCURSAL_CEDIS } = require('./tableroGastos');
 const { estadoCierre } = require('./tableroGastosCierres');
 const { tipoDeTienda } = require('./tableroInventario');
 const { fechaLocal } = require('./fechas');
@@ -8,7 +8,7 @@ const ROTULO_NETA = 'Utilidad neta (con IVA en ventas y costo)';
 const AVISO_GASTOS = 'Los gastos van tal como se capturaron (con o sin IVA según el comprobante).';
 
 function consultarGastosMes(DB, { mes, ahora }) {
-  const { hasta } = rangoDelMes(mes);
+  rangoDelMes(mes);
   if (!(ahora instanceof Date) || !Number.isFinite(ahora.getTime())) throw new Error('La fecha de consulta no es válida');
   const mesActual = fechaLocal(ahora).slice(0, 7);
   const cierrePermitido = mes < mesActual;
@@ -17,9 +17,6 @@ function consultarGastosMes(DB, { mes, ahora }) {
   const idsReparto = tiendasConReparto(sucursales, mes);
   const reparto = repartirCedis(porSucursal.get(SUCURSAL_CEDIS)?.propios ?? 0n, idsReparto);
   const catalogo = new Map(sucursales.map(s => [Number(s.id), s]));
-  const ids = new Set(sucursales.filter(s => tipoDeTienda(Number(s.id)) !== 'virtual'
-    && (s.fecha_alta == null || s.fecha_alta <= hasta)).map(s => Number(s.id)));
-  for (const id of porSucursal.keys()) ids.add(id);
 
   function fila(id) {
     const gastos = porSucursal.get(id);
@@ -34,7 +31,7 @@ function consultarGastosMes(DB, { mes, ahora }) {
     };
   }
 
-  const tiendas = [...ids].sort((a, b) => a - b).map(fila);
+  const tiendas = sucursalesDelMes(sucursales, porSucursal, mes).map(fila);
   // D-C7: las virtuales aportan gasto al total, pero no requieren un cierre que T3 prohíbe.
   const pendientes = tiendas.filter(t => t.tipo !== 'virtual' && (!cierrePermitido || t.cierre.estado !== 'cerrado'))
     .map(t => t.sucursal_id);
@@ -90,4 +87,14 @@ function agregarUtilidadNeta(resumenVentas, resumenGastos) {
   };
 }
 
-module.exports = { consultarGastosMes, estadoGastosTienda, utilidadNetaTienda, agregarUtilidadNeta, ROTULO_NETA, AVISO_GASTOS };
+// Si los gastos no se pueden leer (p. ej. un monto mal capturado), las ventas se muestran igual y la neta queda pendiente.
+function agregarUtilidadNetaSinGastos(resumenVentas, error) {
+  const sinCierre = { cierre_permitido: false, tiendas: [], cedis: { cierre: { estado: 'abierto' } },
+    total: { estado_cierres: 'pendiente' } };
+  return { ...agregarUtilidadNeta(resumenVentas, sinCierre), gastos: { error } };
+}
+
+module.exports = {
+  consultarGastosMes, estadoGastosTienda, utilidadNetaTienda, agregarUtilidadNeta, agregarUtilidadNetaSinGastos,
+  ROTULO_NETA, AVISO_GASTOS,
+};

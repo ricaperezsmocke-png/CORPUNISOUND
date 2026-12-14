@@ -102,3 +102,11 @@ test('reparto exacto con centavos a la primera tienda', () => {
   assert.throws(() => repartirCedis(-1n, ids), /total/i);
   assert.throws(() => repartirCedis(1, ids), /total/i);
 });
+
+test('un monto con más de dos decimales dice qué gasto es', () => {
+  const { gastosDelMes } = calculo();
+  const DB = { gastos: { gastos: [{ id: 9, folio: 'GA-0009', sucursal_id: 1, fecha: '2026-11-10', monto: 10.005, estatus: 'activo' }],
+    categorias: [] } };
+  assert.throws(() => gastosDelMes(DB, '2026-11'), e => /GA-0009/.test(e.message) && /10\.005/.test(e.message)
+    && /dos decimales/.test(e.message));
+});

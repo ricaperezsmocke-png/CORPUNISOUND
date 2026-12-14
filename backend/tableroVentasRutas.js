@@ -7,7 +7,7 @@
  */
 const { consultarVentasMes, consultarSerieVentas, moverMes } = require('./tableroVentas');
 const { fechaLocal } = require('./fechas');
-const { agregarUtilidadNeta } = require('./tableroGastosNeta');
+const { agregarUtilidadNeta, agregarUtilidadNetaSinGastos } = require('./tableroGastosNeta');
 
 const MAX_MESES = 24;
 const MESES_POR_DEFECTO = 12;
@@ -38,7 +38,16 @@ function registrarRutasTableroVentas(app, { obtenerSqlite, obtenerSucursales, re
     const mes = Object.hasOwn(req.query, 'mes') ? req.query.mes : fechaLocal(ahora).slice(0, 7);
     if (!mesValido(mes)) return res.status(400).json({ error: 'Indica el mes como AAAA-MM.' });
     const ventas = consultarVentasMes(sqlite, { mes, ahora, sucursales: sucursales() });
-    res.json(obtenerGastosMes ? agregarUtilidadNeta(ventas, obtenerGastosMes(mes, ahora)) : ventas);
+    if (!obtenerGastosMes) return res.json(ventas);
+    let gastos;
+    try {
+      gastos = obtenerGastosMes(mes, ahora);
+    } catch (e) {
+      // Un gasto mal capturado no debe tumbar las ventas: se muestran y la neta queda pendiente_gastos.
+      console.error('TABLERO_GASTOS_FALLO', e.message);
+      return res.json(agregarUtilidadNetaSinGastos(ventas, `No se pudieron leer los gastos del mes: ${e.message}`));
+    }
+    res.json(agregarUtilidadNeta(ventas, gastos));
   }));
 
   app.get('/api/tablero-negocio/ventas/serie', requiereLogin, permiso, global, responder((req, res, sqlite) => {
