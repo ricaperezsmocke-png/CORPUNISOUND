@@ -448,5 +448,6 @@ function consultarSerieVentas(sqlite, { desde, hasta, ahora, sucursales }) {
 
 module.exports = {
   periodosVentas, consultarVentasMes, consultarSerieVentas, consultarUtilidadTienda, consultarPagosTienda, moverMes, porcentajeTexto,
+  contextoTienda,
   LEYENDA,
 };
