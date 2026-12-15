@@ -106,9 +106,12 @@ Para cada `(tienda, art_id)` con existencia > 0:
 
 Por tienda se conoce desde cuándo hay datos cargados. Cada fuente arranca distinto (verificado en
 el agente): ventas de cliente y compras desde el primer registro de SICAR; traspasos desde el
-primero; **mostrador solo desde 2025-01-01**. Por eso `historia_desde` = la fecha **más reciente**
-entre los arranques de las fuentes que la tienda tiene (para mostrador, el día 1 del mes de su
-primera venta, como fase 3). Hoy eso da ~713 días: el grupo "365 o más" queda cubierto y el aviso
+primero; **mostrador solo desde 2025-01-01**. Las tres primeras no están recortadas: su primer
+registro es el primer evento, no un límite de carga. Por eso `historia_desde` = el arranque **más
+antiguo** de cliente/compras/traspasos, salvo que el mostrador (día 1 del mes de su primera venta,
+como fase 3) arranque después: entonces manda el mostrador. *Corrección de Claude 2026-12-15 tras
+la prueba en navegador: la regla anterior ("la más reciente de todas") dejaba que una compra
+reciente recortara toda la historia y escondía el dinero parado.* Hoy eso da ~713 días: el grupo "365 o más" queda cubierto y el aviso
 de historia corta solo sale en una tienda cuya carga de mostrador no ha terminado.
 
 - Artículo con existencia y **sin ningún movimiento** en la historia: se considera parado desde

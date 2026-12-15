@@ -181,6 +181,21 @@ test('arranque de historia', t => {
   assert.equal(historiaDesde(sqlite, 5, DIC_15), null);
 });
 
+// Ventas a cliente, compras y traspasos se cargan desde el primer registro de SICAR: su arranque es el primer evento,
+// no un recorte. Solo el mostrador está recortado (2025-01-01). Una compra o traspaso reciente no debe acortar la historia.
+test('compra o traspaso recientes no recortan la historia', t => {
+  const { sqlite, s } = prepararDB(t);
+  s.venta(1, { fecha: '2024-01-10T10:00:00' });
+  s.compra(1, { fecha: '2026-12-01T10:00:00' });
+  s.traspaso(1, { origen: '60', destino: '10', fecha: '2026-11-20' });
+  s.mostrador(1, { fecha: '2025-01-03T11:00:00' });
+  assert.equal(historiaDesde(sqlite, 1, DIC_15), '2025-01-01');
+
+  s.venta(6, { fecha: '2024-03-05T10:00:00' });
+  s.traspaso(6, { origen: '10', destino: '60', fecha: '2026-12-10' });
+  assert.equal(historiaDesde(sqlite, 6, DIC_15), '2024-03-05', 'sin mostrador: el primer evento de las fuentes completas');
+});
+
 test('plan de consulta usa indices', t => {
   const { sqlite } = prepararDB(t);
   const plan = sqlite.prepare(`EXPLAIN QUERY PLAN ${SQL_MOVIMIENTOS}`).all({ suc: 1 }).map(r => r.detail);

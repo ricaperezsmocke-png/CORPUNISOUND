@@ -66,10 +66,14 @@ const SQL_ARRANQUES = `SELECT
 function historiaDesde(sqlite, sucursalId, ahora) {
   const a = sqlite.prepare(SQL_ARRANQUES).get({ suc: sucursalId });
   const { primeraMostrador } = contextoTienda(sqlite, sucursalId, ahora);
-  const dias = [a.ventas, primeraMostrador, a.compras, a.traspasos]
-    .filter(f => f !== null && f !== undefined).map(f => String(f).slice(0, 10));
-  if (dias.length === 0) return null;
-  return dias.reduce((max, d) => (d > max ? d : max));
+  // Cliente, compras y traspasos se cargan desde el primer registro de SICAR: su arranque es el primer evento, no un
+  // recorte, así que vale el MÁS ANTIGUO. Solo el mostrador está recortado (2025-01-01): si arranca después, manda él.
+  const dia = f => (f === null || f === undefined ? null : String(f).slice(0, 10));
+  const completas = [a.ventas, a.compras, a.traspasos].map(dia).filter(Boolean);
+  const inicio = completas.length ? completas.reduce((min, d) => (d < min ? d : min)) : null;
+  const mostrador = dia(primeraMostrador);
+  if (inicio === null) return mostrador;
+  return mostrador !== null && mostrador > inicio ? mostrador : inicio;
 }
 
 // Traspasos hacia la tienda que solo conocemos por la copia de otra tienda (origen): la tienda aún no mandó su fila.
