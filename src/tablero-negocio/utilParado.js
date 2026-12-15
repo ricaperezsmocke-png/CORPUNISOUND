@@ -49,7 +49,8 @@ export function presentarTiendaParado(t) {
     ? `${t.nombre}: historia cargada desde ${fecha} — los grupos largos pueden quedarse cortos` : null;
   const n = t.traspasos_no_ubicados;
   const noUbicados = n > 0
-    ? `${n} ${n === 1 ? "traspaso" : "traspasos"} hacia esta tienda no aparecen en su SICAR (no cuentan para el reloj)` : null;
+    ? (n === 1 ? "1 traspaso hacia esta tienda no aparece en su SICAR (no cuenta para el reloj)"
+      : `${n} traspasos hacia esta tienda no aparecen en su SICAR (no cuentan para el reloj)`) : null;
   return {
     nombre: t.nombre,
     celdas: GRUPOS_PARADO.map((g) => presentarGrupo(t.grupos?.[g.clave])),

@@ -183,7 +183,8 @@ function paradoDeTienda({ sqlite, filas, sucursal, ahora, criterio }) {
     else if (v.estado === 'iva_pendiente') iva_pendiente += 1;
     articulos.push({
       art_id: fila.art_id, clave: fila.clave ?? null, descripcion: fila.descripcion ?? null, grupo,
-      existencia_diezmilesimas: fila.existencia_diezmilesimas,
+      // Cantidades por HTTP viajan como texto (contrato del plan): la pantalla y el CSV solo aceptan texto.
+      existencia_diezmilesimas: String(fila.existencia_diezmilesimas),
       costo_unitario_centavos: valuado ? v.unitario_centavos : null, valor_centavos: valuado ? v.valor_centavos : null,
       dias_parado: reloj.dias_parado, al_menos: reloj.al_menos, ultima_venta: reloj.ultima_venta,
       ultimo_movimiento: reloj.ultimo_movimiento,

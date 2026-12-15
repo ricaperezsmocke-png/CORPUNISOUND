@@ -294,13 +294,13 @@ test('grupos y fronteras exactas', t => {
   assert.equal(r.sin_costo, 1);
   assert.equal(r.iva_pendiente, 0);
   const a = porArt(r);
-  assert.deepEqual(a.get('A1'), { art_id: 'A1', clave: 'CLA1', descripcion: 'Artículo A1', grupo: '90', existencia_diezmilesimas: 30000,
+  assert.deepEqual(a.get('A1'), { art_id: 'A1', clave: 'CLA1', descripcion: 'Artículo A1', grupo: '90', existencia_diezmilesimas: '30000',
     costo_unitario_centavos: '11600', valor_centavos: '34800', dias_parado: 90, al_menos: false, ultima_venta: '2026-09-16',
     ultimo_movimiento: { tipo: 'venta', fecha: '2026-09-16' } });
   assert.equal(a.has('A2'), false, '89 días');
   assert.deepEqual([a.get('A5').grupo, a.get('A5').dias_parado, a.get('A5').valor_centavos], ['365', 365, '11600'], 'venta cancelada no cuenta');
   assert.deepEqual([a.get('A6').grupo, a.get('A6').dias_parado], ['180', 364], 'mostrador cancelado no cuenta');
-  assert.deepEqual(a.get('A11'), { art_id: 'A11', clave: 'CLA11', descripcion: 'Artículo A11', grupo: '365', existencia_diezmilesimas: 20000,
+  assert.deepEqual(a.get('A11'), { art_id: 'A11', clave: 'CLA11', descripcion: 'Artículo A11', grupo: '365', existencia_diezmilesimas: '20000',
     costo_unitario_centavos: '11600', valor_centavos: '23200', dias_parado: 713, al_menos: true, ultima_venta: null,
     ultimo_movimiento: { tipo: null, fecha: null } });
   assert.deepEqual([a.get('A12').grupo, a.get('A12').dias_parado, a.get('A12').costo_unitario_centavos, a.get('A12').valor_centavos],
@@ -585,4 +585,12 @@ test('un lote que llega mientras se cede no mezcla dos estados de una tienda', a
   const t2 = tiendaDe(r, 2);
   assert.ok([antes, despues].some(x => JSON.stringify(x) === JSON.stringify(t2)),
     `tienda 2 mezcla estados: ${JSON.stringify(t2.total)} (antes ${JSON.stringify(antes.total)}, después ${JSON.stringify(despues.total)})`);
+});
+test('el detalle manda la existencia como texto de diezmilesimas', t => {
+  const { sqlite, s } = prepararDB(t);
+  sembrarTienda2(s);
+  s.existencia(2, 'C1', 30000);
+  s.fresca(2, DIC_15);
+  const c1 = tiendaDe(resumen(sqlite, solo(2), { conDetalle: true }), 2).articulos.find(a => a.art_id === 'C1');
+  assert.equal(c1.existencia_diezmilesimas, '30000');
 });

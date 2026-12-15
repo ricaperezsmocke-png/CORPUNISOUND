@@ -99,3 +99,18 @@ test("csv completo y sin costo vacio", () => {
   assert.ok(encabezados.includes("Artículo") && encabezados.includes("Días parado"));
   assert.deepEqual(filasCSVParado(tienda({ articulos: null })).filas, []);
 });
+
+test("traspasos no ubicados: singular con 1", () => {
+  assert.equal(presentarTiendaParado(tienda({ traspasos_no_ubicados: 1 })).noUbicados,
+    "1 traspaso hacia esta tienda no aparece en su SICAR (no cuenta para el reloj)");
+  assert.equal(presentarTiendaParado(tienda({ traspasos_no_ubicados: 3 })).noUbicados,
+    "3 traspasos hacia esta tienda no aparecen en su SICAR (no cuentan para el reloj)");
+});
+
+test("csv: existencia que llega como texto del servidor", () => {
+  const art = { art_id: "7", clave: "C7", descripcion: "Bajo", grupo: "90", existencia_diezmilesimas: "30000",
+    costo_unitario_centavos: "11600", valor_centavos: "34800", dias_parado: 120, al_menos: false, ultima_venta: "2026-08-01",
+    ultimo_movimiento: { tipo: "venta", fecha: "2026-08-01" } };
+  const { encabezados, filas } = filasCSVParado(tienda({ articulos: [art] }));
+  assert.equal(filas[0][encabezados.indexOf("Existencia")], "3");
+});
