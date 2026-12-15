@@ -349,3 +349,177 @@ test('reloj inyectable en zona de la tienda', t => {
   assert.ok(a2, '00:00 del 16 en la tienda');
   assert.deepEqual([a2.grupo, a2.dias_parado], ['90', 90]);
 });
+
+// --- Tarea 3: resumen del negocio y estado provisional (opción B) ---
+
+const { resumirInventario } = require('./tableroInventario');
+const { resumirParado } = require('./tableroParado');
+
+const SUCURSALES = [{ id: 1, nombre: 'Ocosingo' }, { id: 2, nombre: 'Yajalón' }, { id: 4, nombre: 'Palenque' },
+  { id: 5, nombre: 'MercadoLibre' }, { id: 6, nombre: 'CEDIS' }];
+const solo = (...ids) => SUCURSALES.filter(x => ids.includes(x.id));
+
+// Tienda 2: C1 parado con costo (venta 2026-08-01 → 136 días, $116.00) y C2 sin costo vendido ayer (no parado).
+function sembrarTienda2(s) {
+  s.venta(2, { fecha: '2024-01-10T10:00:00' });
+  s.articulo(2, 'C1');
+  s.existencia(2, 'C1', 10000);
+  s.costo(2, 'C1', '100.000');
+  s.venta(2, { fecha: '2026-08-01T10:00:00', detalles: [{ art: 'C1' }] });
+  s.articulo(2, 'C2');
+  s.existencia(2, 'C2', 10000);
+  s.costo(2, 'C2', '0', '0.000');
+  s.venta(2, { fecha: '2026-12-14T10:00:00', detalles: [{ art: 'C2' }] });
+}
+
+function resumen(sqlite, sucursales, extra = {}) {
+  const { inventario } = crearRepositorioSicar(sqlite);
+  return resumirParado({ sqlite, inventario, sucursales, ahora: DIC_15, ...extra });
+}
+const tiendaDe = (r, id) => r.tiendas.find(x => x.sucursal_id === id);
+
+test('sin costo no parado no vuelve provisional', t => {
+  const { sqlite, s } = prepararDB(t);
+  sembrarTienda2(s);
+  s.fresca(2, DIC_15);
+  const r = resumen(sqlite, solo(2));
+  const t2 = tiendaDe(r, 2);
+  assert.equal(t2.estado, 'definitivo');
+  assert.deepEqual(t2.motivos, []);
+  assert.deepEqual(t2.grupos['90'], { articulos: 1, valor_centavos: '11600', articulos_sin_costo: 0 });
+  assert.equal(t2.sin_costo, 0);
+  assert.equal(Object.hasOwn(t2, 'articulos'), false, 'sin detalle por omisión');
+  assert.equal(r.fecha, '2026-12-15');
+  assert.equal(r.calculado_en, DIC_15.toISOString());
+  const { inventario } = crearRepositorioSicar(sqlite);
+  const fase2 = resumirInventario({ sucursales: solo(2), filas: inventario.leerBaseInventario(), agentes: inventario.leerAgentes(),
+    ahora: DIC_15, criterioConfirmado: CRITERIO_SICAR4 });
+  assert.equal(fase2.tiendas[0].estado, 'pendiente', 'fase 2 sí la marca pendiente por el artículo sin costo');
+  const conDetalle = tiendaDe(resumen(sqlite, solo(2), { conDetalle: true }), 2);
+  assert.deepEqual(conDetalle.articulos.map(a => a.art_id), ['C1']);
+});
+
+test('datos viejos o recorrido incompleto son provisionales', t => {
+  {
+    const { sqlite, s } = prepararDB(t);
+    sembrarTienda2(s);
+    s.fresca(2, DIC_15, { horas: 40 });
+    const t2 = tiendaDe(resumen(sqlite, solo(2)), 2);
+    assert.equal(t2.estado, 'provisional');
+    assert.deepEqual(t2.motivos, ['vieja']);
+    assert.equal(t2.grupos['90'].valor_centavos, '11600', 'la cifra conocida se conserva');
+  }
+  {
+    const { sqlite, s } = prepararDB(t);
+    sembrarTienda2(s);
+    const t2 = tiendaDe(resumen(sqlite, solo(2)), 2);
+    assert.equal(t2.estado, 'provisional');
+    assert.ok(t2.motivos.includes('recorrido_incompleto'), t2.motivos.join(','));
+    assert.equal(t2.motivos[0], 'recorrido_incompleto');
+  }
+  {
+    const { sqlite, s } = prepararDB(t);
+    sembrarFixture(s);
+    s.fresca(1, DIC_15);
+    const t1 = tiendaDe(resumen(sqlite, solo(1)), 1);
+    assert.equal(t1.estado, 'provisional');
+    assert.deepEqual(t1.motivos, ['sin_costo']);
+    assert.deepEqual(t1.total, { articulos: 9, valor_centavos: '153722', articulos_sin_costo: 1 });
+  }
+});
+
+test('iva pendiente parado vuelve provisional', t => {
+  const { sqlite, s } = prepararDB(t);
+  sembrarTienda2(s);
+  s.articulo(2, 'C3');
+  s.existencia(2, 'C3', 10000);
+  s.costo(2, 'C3', '100.000', null, null);
+  s.venta(2, { fecha: '2026-05-01T10:00:00', detalles: [{ art: 'C3' }] });
+  s.fresca(2, DIC_15);
+  const t2 = tiendaDe(resumen(sqlite, solo(2)), 2);
+  assert.equal(t2.iva_pendiente, 1);
+  assert.equal(t2.estado, 'provisional');
+  assert.deepEqual(t2.motivos, ['iva_pendiente']);
+  assert.deepEqual(t2.grupos['180'], { articulos: 1, valor_centavos: '0', articulos_sin_costo: 1 });
+});
+
+test('total global provisional si una tienda lo es', t => {
+  const { sqlite, s } = prepararDB(t);
+  sembrarFixture(s);
+  sembrarTienda2(s);
+  s.fresca(2, DIC_15);
+  s.articulo(5, 'M1');
+  s.existencia(5, 'M1', 10000);
+  s.costo(5, 'M1', '100.000');
+  s.venta(5, { fecha: '2024-01-10T10:00:00' });
+  const r = resumen(sqlite, solo(5, 2, 1));
+  assert.deepEqual(r.tiendas.map(x => x.sucursal_id), [1, 2], 'MercadoLibre fuera, orden por id');
+  assert.equal(tiendaDe(r, 1).estado, 'provisional');
+  assert.equal(tiendaDe(r, 2).estado, 'definitivo');
+  assert.deepEqual(r.total.grupos['90'], { articulos: 4, valor_centavos: '69600', articulos_sin_costo: 0 });
+  assert.deepEqual(r.total.grupos['365'], { articulos: 3, valor_centavos: '34800', articulos_sin_costo: 1 });
+  assert.equal(r.total.valor_centavos, '165322');
+  assert.equal(r.total.articulos, 10);
+  assert.equal(r.total.articulos_sin_costo, 1);
+  assert.equal(r.total.estado, 'provisional');
+  assert.deepEqual(r.total.pendientes, [1]);
+  assert.deepEqual(r.tiendas.map(x => x.traspasos_no_ubicados), [0, 1], 'A4 salió de Ocosingo y Yajalón aún no manda su fila');
+  assert.equal(r.total.traspasos_no_ubicados, 1);
+
+  const r2 = resumen(sqlite, solo(2));
+  assert.equal(r2.total.estado, 'definitivo');
+  assert.deepEqual(r2.total.pendientes, []);
+  assert.equal(r2.total.valor_centavos, '11600');
+
+  const r4 = resumen(sqlite, solo(2, 4));
+  const t4 = tiendaDe(r4, 4);
+  assert.equal(t4.estado, 'sin_datos');
+  assert.deepEqual(Object.values(t4.grupos).map(g => g.valor_centavos), [null, null, null]);
+  assert.equal(t4.total.valor_centavos, null);
+  assert.equal(r4.total.estado, 'provisional');
+  assert.deepEqual(r4.total.pendientes, [4]);
+  assert.equal(r4.total.valor_centavos, '11600', 'suma solo tiendas con datos');
+});
+
+test('CEDIS aparece y solo MercadoLibre queda fuera', t => {
+  const { sqlite, s } = prepararDB(t);
+  s.venta(6, { fecha: '2024-01-10T10:00:00' });
+  s.articulo(6, 'D1');
+  s.existencia(6, 'D1', 20000);
+  s.costo(6, 'D1', '100.000');
+  s.venta(6, { fecha: '2026-08-01T10:00:00', detalles: [{ art: 'D1' }] });
+  s.fresca(6, DIC_15);
+  s.existencia(5, 'M1', 10000);
+  const r = resumen(sqlite, SUCURSALES);
+  assert.deepEqual(r.tiendas.map(x => x.sucursal_id), [1, 2, 4, 6]);
+  const cedis = tiendaDe(r, 6);
+  assert.equal(cedis.nombre, 'CEDIS');
+  assert.equal(cedis.estado, 'definitivo');
+  assert.deepEqual(cedis.grupos['90'], { articulos: 1, valor_centavos: '23200', articulos_sin_costo: 0 });
+  assert.deepEqual(r.total.pendientes, [1, 2, 4]);
+});
+
+test('sin historia con existencias no inventa grupos', t => {
+  const { sqlite, s } = prepararDB(t);
+  s.articulo(2, 'E1');
+  s.existencia(2, 'E1', 10000);
+  s.costo(2, 'E1', '100.000');
+  s.fresca(2, DIC_15);
+  const r = resumen(sqlite, solo(2));
+  const t2 = tiendaDe(r, 2);
+  assert.equal(t2.estado, 'sin_historia');
+  assert.equal(t2.historia_desde, null);
+  assert.equal(t2.grupos, null);
+  assert.equal(r.total.estado, 'provisional');
+  assert.deepEqual(r.total.pendientes, [2]);
+  assert.equal(r.total.valor_centavos, null, 'ninguna tienda con datos: no se inventa $0');
+});
+
+test('consultar no escribe', t => {
+  const { sqlite, s } = prepararDB(t);
+  sembrarFixture(s);
+  const { inventario } = crearRepositorioSicar(sqlite);
+  const antes = sqlite.prepare('SELECT total_changes() AS n').get().n;
+  resumirParado({ sqlite, inventario, sucursales: SUCURSALES, ahora: DIC_15, conDetalle: true });
+  assert.equal(sqlite.prepare('SELECT total_changes() AS n').get().n, antes);
+});

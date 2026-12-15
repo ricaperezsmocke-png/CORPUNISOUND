@@ -8,7 +8,7 @@
  */
 const { NO_INTERNA } = require('./sicarVentaReal');
 const { contextoTienda } = require('./tableroVentas');
-const { valuarArticulo } = require('./tableroInventario');
+const { valuarArticulo, resumirInventario, tipoDeTienda, CRITERIO_SICAR4 } = require('./tableroInventario');
 const { fechaLocal } = require('./fechas');
 
 const SQL_MOVIMIENTOS = `SELECT e.art_id,
@@ -181,7 +181,77 @@ function paradoDeTienda({ sqlite, filas, sucursal, ahora, criterio }) {
   };
 }
 
+// --- Tarea 3: resumen del negocio y estado provisional (opción B, spec §6.3) ---
+
+const SIN_CIFRA = Object.freeze({ articulos: null, valor_centavos: null, articulos_sin_costo: null });
+const sinCifras = () => Object.fromEntries(GRUPOS.map(g => [g.clave, { ...SIN_CIFRA }]));
+
+/**
+ * De fase 2 solo se leen dos señales de frescura: `recorrido_incompleto` (motivos) y `frescura.vieja`. Su estado y su total
+ * se ignoran a propósito: un artículo sin costo que NO está parado no vuelve provisional la cifra de dinero parado.
+ */
+function motivosDe(parado, fase2) {
+  const motivos = [];
+  if (fase2?.motivos?.includes('recorrido_incompleto')) motivos.push('recorrido_incompleto');
+  if (fase2?.frescura?.vieja) motivos.push('vieja');
+  if (parado.sin_costo > 0) motivos.push('sin_costo');
+  if (parado.iva_pendiente > 0) motivos.push('iva_pendiente');
+  return motivos;
+}
+
+function tiendaParada({ sqlite, filas, sucursal, ahora, criterio, fase2, conDetalle }) {
+  const parado = paradoDeTienda({ sqlite, filas, sucursal, ahora, criterio });
+  const { articulos, ...resto } = parado;
+  const conExistencia = filas.some(f => BigInt(f.existencia_diezmilesimas) > 0n);
+  let tienda;
+  if (!filas.length) {
+    tienda = { ...resto, grupos: sinCifras(), total: { ...SIN_CIFRA }, sin_costo: null, iva_pendiente: null,
+      estado: 'sin_datos', motivos: ['sin_datos'] };
+  } else if (parado.historia_desde === null && conExistencia) {
+    tienda = { ...resto, grupos: null, total: null, sin_costo: null, iva_pendiente: null, estado: 'sin_historia', motivos: ['sin_historia'] };
+  } else {
+    const motivos = motivosDe(parado, fase2);
+    tienda = { ...resto, estado: motivos.length ? 'provisional' : 'definitivo', motivos };
+  }
+  return conDetalle && tienda.grupos !== null && tienda.estado !== 'sin_datos' ? { ...tienda, articulos } : tienda;
+}
+
+/**
+ * Resumen de dinero parado de todas las tiendas del negocio salvo MercadoLibre (virtual). CEDIS e Innotec entran.
+ * `inventario` = repositorio de fase 2 (`leerBaseInventario`, `leerAgentes`). Solo lee.
+ * Cada `valor_centavos` es la suma conocida; `estado` dice si es definitiva.
+ */
+function resumirParado({ sqlite, inventario, sucursales, ahora, criterio = CRITERIO_SICAR4, conDetalle = false }) {
+  const incluidas = [...sucursales].filter(x => tipoDeTienda(Number(x.id ?? x.sucursal_id)) !== 'virtual')
+    .map(x => ({ ...x, id: Number(x.id ?? x.sucursal_id) })).sort((a, b) => a.id - b.id);
+  const filasPor = new Map(incluidas.map(x => [x.id, []]));
+  for (const f of inventario.leerBaseInventario()) filasPor.get(Number(f.sucursal_id))?.push(f);
+  const fase2 = resumirInventario({ sucursales: incluidas, filas: [...filasPor.values()].flat(), agentes: inventario.leerAgentes(),
+    ahora, criterioConfirmado: criterio });
+  const fase2Por = new Map(fase2.tiendas.map(x => [x.sucursal_id, x]));
+  const tiendas = incluidas.map(sucursal => tiendaParada({ sqlite, filas: filasPor.get(sucursal.id), sucursal, ahora, criterio,
+    fase2: fase2Por.get(sucursal.id), conDetalle }));
+
+  const conDatos = tiendas.filter(x => x.grupos !== null && x.estado !== 'sin_datos');
+  const sumar = cifras => {
+    if (!conDatos.length) return { ...SIN_CIFRA };
+    return cifras.reduce((acc, c) => ({ articulos: acc.articulos + c.articulos,
+      valor_centavos: (BigInt(acc.valor_centavos) + BigInt(c.valor_centavos)).toString(),
+      articulos_sin_costo: acc.articulos_sin_costo + c.articulos_sin_costo }), { articulos: 0, valor_centavos: '0', articulos_sin_costo: 0 });
+  };
+  const pendientes = tiendas.filter(x => x.estado !== 'definitivo').map(x => x.sucursal_id);
+  return {
+    fecha: fechaLocal(ahora), calculado_en: ahora.toISOString(), tiendas,
+    total: {
+      grupos: Object.fromEntries(GRUPOS.map(g => [g.clave, sumar(conDatos.map(x => x.grupos[g.clave]))])),
+      ...sumar(conDatos.map(x => x.total)),
+      estado: tiendas.length > 0 && pendientes.length === 0 ? 'definitivo' : 'provisional', pendientes,
+      traspasos_no_ubicados: tiendas.reduce((n, x) => n + x.traspasos_no_ubicados, 0),
+    },
+  };
+}
+
 module.exports = {
   SQL_MOVIMIENTOS, leerMovimientos, historiaDesde, traspasosNoUbicados,
-  GRUPOS, grupoDe, diasEntre, relojArticulo, paradoDeTienda,
+  GRUPOS, grupoDe, diasEntre, relojArticulo, paradoDeTienda, resumirParado,
 };
