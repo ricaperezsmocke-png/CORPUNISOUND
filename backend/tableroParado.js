@@ -3,34 +3,48 @@
  *
  * - Solo lee: no escribe precios, catálogo, existencias ni altas.
  * - Todas las fechas SICAR ya vienen en hora local de la tienda: el día es SUBSTR(fecha, 1, 10), sin conversión de zona.
- * - Cada columna es una subconsulta correlacionada por (sucursal_id, art_id) que resuelve con los índices por artículo,
- *   sin cargar la historia de ventas en memoria.
+ * - Los últimos movimientos salen de una pasada por fuente y tienda agrupada por artículo (SQL_MOVIMIENTOS); SQLite
+ *   agrega en su propio árbol temporal, sin pasar la historia de ventas a JavaScript.
  */
 const { NO_INTERNA } = require('./sicarVentaReal');
 const { contextoTienda } = require('./tableroVentas');
 const { valuarArticulo, resumirInventario, tipoDeTienda, CRITERIO_SICAR4 } = require('./tableroInventario');
 const { fechaLocal } = require('./fechas');
 
-const SQL_MOVIMIENTOS = `SELECT e.art_id,
-  (SELECT MAX(SUBSTR(v.fecha_local, 1, 10)) FROM sicar_detalles d
-    JOIN sicar_ventas v ON v.sucursal_id = d.sucursal_id AND v.ven_id = d.ven_id
-    WHERE d.sucursal_id = e.sucursal_id AND d.art_id = e.art_id AND v.estado = 'vigente' AND ${NO_INTERNA('v')}) AS venta_cliente,
-  (SELECT MAX(SUBSTR(vm.fecha_local, 1, 10)) FROM sicar_detalles_mostrador dm
-    JOIN sicar_ventas_mostrador vm ON vm.sucursal_id = dm.sucursal_id AND vm.ven_id = dm.ven_id
-    WHERE dm.sucursal_id = e.sucursal_id AND dm.art_id = e.art_id AND vm.estado = 'vigente') AS venta_mostrador,
-  (SELECT MAX(SUBSTR(v.fecha_local, 1, 10)) FROM sicar_detalles d
-    JOIN sicar_ventas v ON v.sucursal_id = d.sucursal_id AND v.ven_id = d.ven_id
-    WHERE d.sucursal_id = e.sucursal_id AND d.art_id = e.art_id AND v.estado = 'vigente' AND NOT (${NO_INTERNA('v')})) AS interna,
-  (SELECT MAX(SUBSTR(c.fecha, 1, 10)) FROM sicar_compras_detalle cd
-    JOIN sicar_compras c ON c.sucursal_id = cd.sucursal_id AND c.com_id = cd.com_id
-    WHERE cd.sucursal_id = e.sucursal_id AND cd.art_id = e.art_id AND c.estado = 'vigente' AND CAST(cd.cantidad AS REAL) > 0) AS compra,
-  (SELECT MAX(SUBSTR(COALESCE(t.fecha_aplicado, t.fecha), 1, 10)) FROM sicar_traspasos_detalle td
-    JOIN sicar_traspasos t ON t.sucursal_id = td.sucursal_id AND t.tra_id = td.tra_id
-    JOIN sicar_sucursales_mapa m ON m.sicar_sucursal = t.suc_destino
-    WHERE td.sucursal_id = e.sucursal_id AND td.art_id = e.art_id AND t.sucursal_id = e.sucursal_id AND t.estado = 'recibido'
-      AND m.sucursal_id = e.sucursal_id AND CAST(td.cantidad AS REAL) > 0) AS traspaso
+// Una sola pasada por fuente y tienda, agrupada por artículo (antes: una subconsulta por artículo y columna, que recorría
+// la historia de cada artículo y las ventas de cliente dos veces). Las ventas vigentes se leen primero por su índice (en
+// cliente, cubriente) y la regla de interna (NO_INTERNA) se evalúa UNA vez por venta; venta e interna salen de la misma
+// pasada. Luego se baja a sus renglones por la llave (sucursal_id, ven_id). CROSS JOIN fija ese orden en el planeador.
+const SQL_MOVIMIENTOS = `WITH vc AS MATERIALIZED (
+  SELECT v.ven_id, SUBSTR(v.fecha_local, 1, 10) AS dia, CASE WHEN ${NO_INTERNA('v')} THEN 0 ELSE 1 END AS es_interna
+  FROM sicar_ventas v WHERE v.sucursal_id = @suc AND v.estado = 'vigente'
+), cli AS MATERIALIZED (
+  SELECT d.art_id, MAX(CASE WHEN vc.es_interna = 0 THEN vc.dia END) AS venta_cliente,
+    MAX(CASE WHEN vc.es_interna = 1 THEN vc.dia END) AS interna
+  FROM vc CROSS JOIN sicar_detalles d ON d.sucursal_id = @suc AND d.ven_id = vc.ven_id GROUP BY d.art_id
+), vmo AS MATERIALIZED (
+  SELECT vm.ven_id, SUBSTR(vm.fecha_local, 1, 10) AS dia
+  FROM sicar_ventas_mostrador vm WHERE vm.sucursal_id = @suc AND vm.estado = 'vigente'
+), mos AS MATERIALIZED (
+  SELECT dm.art_id, MAX(vmo.dia) AS venta_mostrador
+  FROM vmo CROSS JOIN sicar_detalles_mostrador dm ON dm.sucursal_id = @suc AND dm.ven_id = vmo.ven_id GROUP BY dm.art_id
+), com AS MATERIALIZED (
+  SELECT cd.art_id, MAX(SUBSTR(c.fecha, 1, 10)) AS compra
+  FROM sicar_compras_detalle cd CROSS JOIN sicar_compras c ON c.sucursal_id = cd.sucursal_id AND c.com_id = cd.com_id
+  WHERE cd.sucursal_id = @suc AND c.estado = 'vigente' AND CAST(cd.cantidad AS REAL) > 0 GROUP BY cd.art_id
+), tra AS MATERIALIZED (
+  SELECT td.art_id, MAX(SUBSTR(COALESCE(t.fecha_aplicado, t.fecha), 1, 10)) AS traspaso
+  FROM sicar_traspasos_detalle td CROSS JOIN sicar_traspasos t ON t.sucursal_id = td.sucursal_id AND t.tra_id = td.tra_id
+  WHERE td.sucursal_id = @suc AND t.estado = 'recibido' AND CAST(td.cantidad AS REAL) > 0
+    AND EXISTS (SELECT 1 FROM sicar_sucursales_mapa m WHERE m.sicar_sucursal = t.suc_destino AND m.sucursal_id = @suc)
+  GROUP BY td.art_id
+)
+SELECT e.art_id, cli.venta_cliente, mos.venta_mostrador, cli.interna, com.compra, tra.traspaso
   FROM sicar_existencias e
-  WHERE e.sucursal_id = @suc AND e.existencia_diezmilesimas > 0`;
+  LEFT JOIN cli ON cli.art_id = e.art_id LEFT JOIN mos ON mos.art_id = e.art_id
+  LEFT JOIN com ON com.art_id = e.art_id LEFT JOIN tra ON tra.art_id = e.art_id
+  WHERE e.sucursal_id = @suc AND e.existencia_diezmilesimas > 0
+  ORDER BY e.art_id`;
 
 function leerMovimientos(sqlite, sucursalId) {
   const movimientos = new Map();
@@ -222,16 +236,42 @@ function tiendaParada({ sqlite, filas, sucursal, ahora, criterio, fase2, conDeta
  * Cada `valor_centavos` es la suma conocida; `estado` dice si es definitiva.
  */
 function resumirParado({ sqlite, inventario, sucursales, ahora, criterio = CRITERIO_SICAR4, conDetalle = false }) {
+  const base = prepararResumen({ inventario, sucursales, ahora, criterio });
+  const tiendas = base.incluidas.map(sucursal => tiendaDelResumen({ sqlite, base, sucursal, ahora, criterio, conDetalle }));
+  return cerrarResumen(tiendas, ahora);
+}
+
+const cederHilo = () => new Promise(resolve => setImmediate(resolve));
+
+/**
+ * Lo mismo que resumirParado, pero calcula tienda por tienda y entre una y otra suelta el hilo (setImmediate): el servidor
+ * atiende las cajas mientras tanto y ningún bloque dura más que una tienda. Las rutas usan esta.
+ */
+async function resumirParadoCediendo({ sqlite, inventario, sucursales, ahora, criterio = CRITERIO_SICAR4, conDetalle = false,
+  ceder = cederHilo }) {
+  const base = prepararResumen({ inventario, sucursales, ahora, criterio });
+  const tiendas = [];
+  for (const sucursal of base.incluidas) {
+    await ceder();
+    tiendas.push(tiendaDelResumen({ sqlite, base, sucursal, ahora, criterio, conDetalle }));
+  }
+  return cerrarResumen(tiendas, ahora);
+}
+
+function prepararResumen({ inventario, sucursales, ahora, criterio }) {
   const incluidas = [...sucursales].filter(x => tipoDeTienda(Number(x.id ?? x.sucursal_id)) !== 'virtual')
     .map(x => ({ ...x, id: Number(x.id ?? x.sucursal_id) })).sort((a, b) => a.id - b.id);
   const filasPor = new Map(incluidas.map(x => [x.id, []]));
   for (const f of inventario.leerBaseInventario()) filasPor.get(Number(f.sucursal_id))?.push(f);
   const fase2 = resumirInventario({ sucursales: incluidas, filas: [...filasPor.values()].flat(), agentes: inventario.leerAgentes(),
     ahora, criterioConfirmado: criterio });
-  const fase2Por = new Map(fase2.tiendas.map(x => [x.sucursal_id, x]));
-  const tiendas = incluidas.map(sucursal => tiendaParada({ sqlite, filas: filasPor.get(sucursal.id), sucursal, ahora, criterio,
-    fase2: fase2Por.get(sucursal.id), conDetalle }));
+  return { incluidas, filasPor, fase2Por: new Map(fase2.tiendas.map(x => [x.sucursal_id, x])) };
+}
 
+const tiendaDelResumen = ({ sqlite, base, sucursal, ahora, criterio, conDetalle }) => tiendaParada({ sqlite,
+  filas: base.filasPor.get(sucursal.id), sucursal, ahora, criterio, fase2: base.fase2Por.get(sucursal.id), conDetalle });
+
+function cerrarResumen(tiendas, ahora) {
   const conDatos = tiendas.filter(x => x.grupos !== null && x.estado !== 'sin_datos');
   const sumar = cifras => {
     if (!conDatos.length) return { ...SIN_CIFRA };
@@ -253,5 +293,5 @@ function resumirParado({ sqlite, inventario, sucursales, ahora, criterio = CRITE
 
 module.exports = {
   SQL_MOVIMIENTOS, leerMovimientos, historiaDesde, traspasosNoUbicados,
-  GRUPOS, grupoDe, diasEntre, relojArticulo, paradoDeTienda, resumirParado,
+  GRUPOS, grupoDe, diasEntre, relojArticulo, paradoDeTienda, resumirParado, resumirParadoCediendo,
 };

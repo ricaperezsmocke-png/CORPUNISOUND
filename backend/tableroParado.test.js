@@ -184,11 +184,12 @@ test('arranque de historia', t => {
 test('plan de consulta usa indices', t => {
   const { sqlite } = prepararDB(t);
   const plan = sqlite.prepare(`EXPLAIN QUERY PLAN ${SQL_MOVIMIENTOS}`).all({ suc: 1 }).map(r => r.detail);
-  const escaneos = plan.filter(d => /^SCAN (d|dm|cd|td|v|vm|c|t)\b/.test(d));
+  const escaneos = plan.filter(d => /^SCAN (d|dm|cd|td|v|vm|c|t|e)\b/.test(d));
   assert.deepEqual(escaneos, [], plan.join('\n'));
   const texto = plan.join('\n');
-  for (const indice of ['sicar_detalles_articulo', 'sicar_detalles_mostrador_articulo', 'sicar_compras_articulo',
-    'sicar_traspasos_detalle_articulo']) {
+  // Una pasada por fuente: ventas por su índice de tienda y renglones por su llave (sucursal_id, ven_id).
+  for (const indice of ['sicar_ventas_cliente', 'sqlite_autoindex_sicar_detalles_1', 'sicar_ventas_mostrador_fecha',
+    'sqlite_autoindex_sicar_detalles_mostrador_1', 'sicar_compras_articulo', 'sicar_traspasos_detalle_articulo']) {
     assert.match(texto, new RegExp(`\\b${indice}\\b`), `${indice}\n${texto}`);
   }
 });
@@ -522,4 +523,23 @@ test('consultar no escribe', t => {
   const antes = sqlite.prepare('SELECT total_changes() AS n').get().n;
   resumirParado({ sqlite, inventario, sucursales: SUCURSALES, ahora: DIC_15, conDetalle: true });
   assert.equal(sqlite.prepare('SELECT total_changes() AS n').get().n, antes);
+});
+
+test('la version que cede el hilo da lo mismo y suelta entre tiendas', async t => {
+  const { resumirParadoCediendo } = require('./tableroParado');
+  const { sqlite, s } = prepararDB(t);
+  sembrarFixture(s);
+  sembrarTienda2(s);
+  s.fresca(2, DIC_15);
+  const { inventario } = crearRepositorioSicar(sqlite);
+  for (const conDetalle of [false, true]) {
+    let cesiones = 0;
+    const r = await resumirParadoCediendo({ sqlite, inventario, sucursales: SUCURSALES, ahora: DIC_15, conDetalle,
+      ceder: async () => { cesiones += 1; } });
+    assert.deepEqual(r, resumen(sqlite, SUCURSALES, { conDetalle }));
+    assert.equal(cesiones, 4, 'una cesión antes de cada tienda incluida (1, 2, 4 y 6)');
+  }
+  // Sin ceder inyectado usa setImmediate y el resultado es el mismo.
+  assert.deepEqual(await resumirParadoCediendo({ sqlite, inventario, sucursales: SUCURSALES, ahora: DIC_15 }),
+    resumen(sqlite, SUCURSALES));
 });
