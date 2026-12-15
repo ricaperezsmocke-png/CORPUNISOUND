@@ -8,6 +8,7 @@ import { caducarResumen, fechaHora, filasCSVInventario, INTERVALO_REFRESCO_MS } 
 import InventarioTiendas from "./InventarioTiendas.jsx";
 import HistorialInventario from "./HistorialInventario.jsx";
 import VentasUtilidad from "./VentasUtilidad.jsx";
+import DineroParado from "./DineroParado.jsx";
 
 /**
  * Tablero del Negocio: ventas y utilidad por tienda (plan 2026-12-10, tarea 9) e inventario a costo con IVA de cada
@@ -192,6 +193,7 @@ export default function TableroNegocio({ permisos }) {
         {cargandoHistorial && !errorHistorial && <p className="text-slate-400 py-6 text-center">Cargando historial…</p>}
         {!cargandoHistorial && historial && <HistorialInventario historial={historial} />}
       </section>
+      <DineroParado onDenegado={negar} />
 
     </div>
   );
