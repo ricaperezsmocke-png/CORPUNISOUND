@@ -8,6 +8,8 @@
  */
 const { NO_INTERNA } = require('./sicarVentaReal');
 const { contextoTienda } = require('./tableroVentas');
+const { valuarArticulo } = require('./tableroInventario');
+const { fechaLocal } = require('./fechas');
 
 const SQL_MOVIMIENTOS = `SELECT e.art_id,
   (SELECT MAX(SUBSTR(v.fecha_local, 1, 10)) FROM sicar_detalles d
@@ -68,4 +70,118 @@ function traspasosNoUbicados(sqlite, sucursalId) {
   return sqlite.prepare(SQL_NO_UBICADOS).get({ suc: sucursalId }).n;
 }
 
-module.exports = { SQL_MOVIMIENTOS, leerMovimientos, historiaDesde, traspasosNoUbicados };
+// --- Tarea 2: reloj por artículo y detalle de una tienda ---
+
+const GRUPOS = Object.freeze([
+  Object.freeze({ clave: '90', desde: 90, hasta: 179 }),
+  Object.freeze({ clave: '180', desde: 180, hasta: 364 }),
+  Object.freeze({ clave: '365', desde: 365, hasta: null }),
+]);
+
+function grupoDe(dias) {
+  if (!Number.isInteger(dias)) return null;
+  const g = GRUPOS.find(x => dias >= x.desde && (x.hasta === null || dias <= x.hasta));
+  return g ? g.clave : null;
+}
+
+// Días calendario entre dos 'AAAA-MM-DD' (medianoches UTC: sin corrimientos por horario de verano).
+const DIA = /^(\d{4})-(\d{2})-(\d{2})$/;
+function medianoche(dia) {
+  const m = DIA.exec(dia);
+  if (!m) throw new Error(`Día inválido: ${dia}`);
+  return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+}
+function diasEntre(desde, hasta) {
+  return Math.round((medianoche(hasta) - medianoche(desde)) / 86400000);
+}
+
+const mayorDia = (a, b) => (a === null ? b : b === null ? a : (b > a ? b : a));
+
+/**
+ * Reloj de un artículo: días desde su último movimiento (venta, salida interna, compra o traspaso recibido).
+ * Si no hay movimiento, o es anterior a la historia cargada, no se presume más de lo cargado: `al_menos` y se cuenta
+ * desde `historiaDesde`. Empate del mismo día: venta, salida interna, compra, traspaso.
+ */
+function relojArticulo({ mov, historiaDesde: desde, hoy }) {
+  const ultima_venta = mayorDia(mov.venta_cliente ?? null, mov.venta_mostrador ?? null);
+  const candidatos = [['venta', ultima_venta], ['salida_interna', mov.interna ?? null], ['compra', mov.compra ?? null],
+    ['traspaso_entrada', mov.traspaso ?? null]];
+  let ultimo = { tipo: null, fecha: null };
+  for (const [tipo, fecha] of candidatos) {
+    if (fecha !== null && (ultimo.fecha === null || fecha > ultimo.fecha)) ultimo = { tipo, fecha };
+  }
+  if (ultimo.fecha === null || (desde !== null && desde !== undefined && ultimo.fecha < desde)) {
+    const dias_parado = desde === null || desde === undefined ? null : diasEntre(desde, hoy);
+    return { dias_parado, al_menos: true, ultima_venta, ultimo_movimiento: ultimo };
+  }
+  return { dias_parado: diasEntre(ultimo.fecha, hoy), al_menos: false, ultima_venta, ultimo_movimiento: ultimo };
+}
+
+const SIN_MOVIMIENTO = Object.freeze({ venta_cliente: null, venta_mostrador: null, interna: null, compra: null, traspaso: null });
+const acumulador = () => ({ articulos: 0, valor: 0n, articulos_sin_costo: 0 });
+const cifra = a => ({ articulos: a.articulos, valor_centavos: a.valor.toString(), articulos_sin_costo: a.articulos_sin_costo });
+
+// Valor desc (sin costo al final), luego días desc, luego art_id.
+function ordenDetalle(a, b) {
+  if (a.valor_centavos === null || b.valor_centavos === null) {
+    if (a.valor_centavos !== b.valor_centavos) return a.valor_centavos === null ? 1 : -1;
+  } else {
+    const va = BigInt(a.valor_centavos);
+    const vb = BigInt(b.valor_centavos);
+    if (va !== vb) return va > vb ? -1 : 1;
+  }
+  if (a.dias_parado !== b.dias_parado) return b.dias_parado - a.dias_parado;
+  return a.art_id < b.art_id ? -1 : a.art_id > b.art_id ? 1 : 0;
+}
+
+/**
+ * Dinero parado de una tienda. `filas` = leerBaseInventario(id). Solo existencia > 0 y 90 días o más.
+ * Un artículo sin costo o con IVA pendiente cuenta en `articulos` y en su contador, pero nunca suma centavos.
+ * `sucursal` acepta `{ id, nombre }` (catálogo de sucursales) o `{ sucursal_id, nombre }`.
+ */
+function paradoDeTienda({ sqlite, filas, sucursal, ahora, criterio }) {
+  const id = Number(sucursal.id ?? sucursal.sucursal_id);
+  const hoy = fechaLocal(ahora);
+  const desde = historiaDesde(sqlite, id, ahora);
+  const movimientos = leerMovimientos(sqlite, id);
+  const grupos = Object.fromEntries(GRUPOS.map(g => [g.clave, acumulador()]));
+  const total = acumulador();
+  let sin_costo = 0;
+  let iva_pendiente = 0;
+  const articulos = [];
+  for (const fila of filas) {
+    if (Number(fila.sucursal_id) !== id || BigInt(fila.existencia_diezmilesimas) <= 0n) continue;
+    const reloj = relojArticulo({ mov: movimientos.get(fila.art_id) ?? SIN_MOVIMIENTO, historiaDesde: desde, hoy });
+    const grupo = grupoDe(reloj.dias_parado);
+    if (grupo === null) continue;
+    const v = valuarArticulo(fila, criterio);
+    const valuado = v.estado === 'valuado';
+    for (const acc of [grupos[grupo], total]) {
+      acc.articulos += 1;
+      if (valuado) acc.valor += BigInt(v.valor_centavos);
+      else acc.articulos_sin_costo += 1;
+    }
+    if (v.estado === 'sin_costo') sin_costo += 1;
+    else if (v.estado === 'iva_pendiente') iva_pendiente += 1;
+    articulos.push({
+      art_id: fila.art_id, clave: fila.clave ?? null, descripcion: fila.descripcion ?? null, grupo,
+      existencia_diezmilesimas: fila.existencia_diezmilesimas,
+      costo_unitario_centavos: valuado ? v.unitario_centavos : null, valor_centavos: valuado ? v.valor_centavos : null,
+      dias_parado: reloj.dias_parado, al_menos: reloj.al_menos, ultima_venta: reloj.ultima_venta,
+      ultimo_movimiento: reloj.ultimo_movimiento,
+    });
+  }
+  articulos.sort(ordenDetalle);
+  return {
+    sucursal_id: id, nombre: sucursal.nombre ?? null, historia_desde: desde,
+    historia_corta: desde !== null && diasEntre(desde, hoy) < 365,
+    traspasos_no_ubicados: traspasosNoUbicados(sqlite, id),
+    grupos: Object.fromEntries(GRUPOS.map(g => [g.clave, cifra(grupos[g.clave])])),
+    total: cifra(total), sin_costo, iva_pendiente, articulos,
+  };
+}
+
+module.exports = {
+  SQL_MOVIMIENTOS, leerMovimientos, historiaDesde, traspasosNoUbicados,
+  GRUPOS, grupoDe, diasEntre, relojArticulo, paradoDeTienda,
+};

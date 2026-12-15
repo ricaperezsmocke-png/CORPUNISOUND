@@ -192,3 +192,160 @@ test('plan de consulta usa indices', t => {
     assert.match(texto, new RegExp(`\\b${indice}\\b`), `${indice}\n${texto}`);
   }
 });
+
+// --- Tarea 2: reloj por artículo y detalle de una tienda ---
+
+const { CRITERIO_SICAR4 } = require('./tableroInventario');
+const { GRUPOS, grupoDe, diasEntre, relojArticulo, paradoDeTienda } = require('./tableroParado');
+
+const TIENDA_1 = { id: 1, nombre: 'Ocosingo' };
+
+// Fixture principal del plan (tienda 1). Historia como en la tarea 1 → '2025-01-01'. Costo 100.000 + IVA 16 % = '11600'.
+function sembrarFixture(s) {
+  s.mapa('10', 1);
+  s.mapa('20', 2);
+  s.venta(1, { fecha: '2024-01-10T10:00:00' });
+  s.compra(1, { fecha: '2023-05-02T10:00:00' });
+  s.traspaso(1, { origen: '60', destino: '10', fecha: '2024-02-01' });
+  s.mostrador(1, { fecha: '2025-01-03T11:00:00' });
+  const art = (a, piezas, { prom = '100.000', ultima = null } = {}) => {
+    s.articulo(1, a);
+    s.existencia(1, a, Math.round(piezas * 10000));
+    s.costo(1, a, prom, ultima);
+  };
+  const venta = (a, dia) => s.venta(1, { fecha: `${dia}T10:00:00`, detalles: [{ art: a }] });
+  art('A1', 3); venta('A1', '2026-09-16');
+  art('A2', 1); venta('A2', '2026-09-17');
+  art('A3', 2); venta('A3', '2026-06-18');
+  s.compra(1, { fecha: '2026-12-01T08:00:00', detalles: [{ art: 'A3', cantidad: '0.0000' }] });
+  art('A4', 1); venta('A4', '2026-06-19');
+  s.traspaso(1, { origen: '10', destino: '20', fecha: '2026-12-01', aplicado: '2026-12-01T09:00:00', detalles: [{ art: 'A4' }] });
+  art('A5', 1); venta('A5', '2025-12-15');
+  s.venta(1, { fecha: '2026-12-10T10:00:00', estado: 'cancelada', detalles: [{ art: 'A5' }] });
+  art('A6', 1); venta('A6', '2025-12-16');
+  s.mostrador(1, { fecha: '2026-12-01T12:00:00', estado: 'cancelada', detalles: [{ art: 'A6' }] });
+  art('A7', 5); venta('A7', '2025-03-01');
+  s.compra(1, { fecha: '2026-12-01T08:00:00', detalles: [{ art: 'A7', cantidad: '5.0000' }] });
+  art('A8', 1); venta('A8', '2025-03-01');
+  s.traspaso(1, { origen: '60', destino: '10', fecha: '2026-11-20', aplicado: '2026-11-21T09:00:00', detalles: [{ art: 'A8' }] });
+  art('A9', 1); venta('A9', '2026-03-01');
+  s.interna(1, '9');
+  s.venta(1, { cli: '9', fecha: '2026-09-01T10:00:00', detalles: [{ art: 'A9' }] });
+  art('A10', 1, { prom: '0', ultima: '0.000' }); venta('A10', '2025-06-01');
+  art('A11', 2);
+  art('A12', 1.5, { prom: '150.125' }); venta('A12', '2026-01-01');
+  art('A13', -1);
+  art('A14', 0);
+}
+
+function paradoFixture(t, ahora = DIC_15) {
+  const { sqlite, s } = prepararDB(t);
+  sembrarFixture(s);
+  const repo = crearRepositorioSicar(sqlite);
+  return paradoDeTienda({ sqlite, filas: repo.inventario.leerBaseInventario(1), sucursal: TIENDA_1, ahora, criterio: CRITERIO_SICAR4 });
+}
+const porArt = r => new Map(r.articulos.map(a => [a.art_id, a]));
+
+test('grupos, diasEntre y reloj puro', () => {
+  assert.deepEqual(GRUPOS.map(g => g.clave), ['90', '180', '365']);
+  assert.ok(Object.isFrozen(GRUPOS));
+  assert.deepEqual([89, 90, 179, 180, 364, 365, 2000, null, -3].map(grupoDe), [null, '90', '90', '180', '180', '365', '365', null, null]);
+  assert.equal(diasEntre('2025-01-01', '2026-12-15'), 713);
+  assert.equal(diasEntre('2026-03-07', '2026-03-09'), 2, 'sin corrimiento por horario de verano');
+  const sin = { venta_cliente: null, venta_mostrador: null, interna: null, compra: null, traspaso: null };
+  assert.deepEqual(relojArticulo({ mov: sin, historiaDesde: null, hoy: '2026-12-15' }),
+    { dias_parado: null, al_menos: true, ultima_venta: null, ultimo_movimiento: { tipo: null, fecha: null } });
+  const empate = { ...sin, venta_mostrador: '2026-10-01', interna: '2026-10-01', compra: '2026-10-01', traspaso: '2026-10-01' };
+  assert.deepEqual(relojArticulo({ mov: empate, historiaDesde: '2025-01-01', hoy: '2026-12-15' }),
+    { dias_parado: 75, al_menos: false, ultima_venta: '2026-10-01', ultimo_movimiento: { tipo: 'venta', fecha: '2026-10-01' } });
+  assert.deepEqual(relojArticulo({ mov: { ...sin, compra: '2026-10-01', traspaso: '2026-10-01' }, historiaDesde: null, hoy: '2026-12-15' })
+    .ultimo_movimiento, { tipo: 'compra', fecha: '2026-10-01' });
+});
+
+test('grupos y fronteras exactas', t => {
+  const r = paradoFixture(t);
+  assert.equal(r.sucursal_id, 1);
+  assert.equal(r.nombre, 'Ocosingo');
+  assert.equal(r.historia_desde, '2025-01-01');
+  assert.equal(r.historia_corta, false);
+  assert.equal(r.traspasos_no_ubicados, 0);
+  assert.deepEqual(r.grupos, {
+    90: { articulos: 3, valor_centavos: '58000', articulos_sin_costo: 0 },
+    180: { articulos: 3, valor_centavos: '60922', articulos_sin_costo: 0 },
+    365: { articulos: 3, valor_centavos: '34800', articulos_sin_costo: 1 },
+  });
+  assert.deepEqual(r.total, { articulos: 9, valor_centavos: '153722', articulos_sin_costo: 1 });
+  assert.equal(r.sin_costo, 1);
+  assert.equal(r.iva_pendiente, 0);
+  const a = porArt(r);
+  assert.deepEqual(a.get('A1'), { art_id: 'A1', clave: 'CLA1', descripcion: 'Artículo A1', grupo: '90', existencia_diezmilesimas: 30000,
+    costo_unitario_centavos: '11600', valor_centavos: '34800', dias_parado: 90, al_menos: false, ultima_venta: '2026-09-16',
+    ultimo_movimiento: { tipo: 'venta', fecha: '2026-09-16' } });
+  assert.equal(a.has('A2'), false, '89 días');
+  assert.deepEqual([a.get('A5').grupo, a.get('A5').dias_parado, a.get('A5').valor_centavos], ['365', 365, '11600'], 'venta cancelada no cuenta');
+  assert.deepEqual([a.get('A6').grupo, a.get('A6').dias_parado], ['180', 364], 'mostrador cancelado no cuenta');
+  assert.deepEqual(a.get('A11'), { art_id: 'A11', clave: 'CLA11', descripcion: 'Artículo A11', grupo: '365', existencia_diezmilesimas: 20000,
+    costo_unitario_centavos: '11600', valor_centavos: '23200', dias_parado: 713, al_menos: true, ultima_venta: null,
+    ultimo_movimiento: { tipo: null, fecha: null } });
+  assert.deepEqual([a.get('A12').grupo, a.get('A12').dias_parado, a.get('A12').costo_unitario_centavos, a.get('A12').valor_centavos],
+    ['180', 348, '17415', '26122']);
+  assert.equal(a.has('A13'), false);
+  assert.equal(a.has('A14'), false);
+});
+
+test('compra y traspaso recibidos reinician el reloj', t => {
+  const a = porArt(paradoFixture(t));
+  assert.equal(a.has('A7'), false, 'compra reciente');
+  assert.equal(a.has('A8'), false, 'traspaso recibido reciente');
+  assert.deepEqual([a.get('A3').grupo, a.get('A3').dias_parado, a.get('A3').valor_centavos], ['180', 180, '23200'], 'compra en 0 no reinicia');
+  assert.deepEqual([a.get('A4').grupo, a.get('A4').dias_parado, a.get('A4').valor_centavos], ['90', 179, '11600'], 'salida no reinicia');
+  assert.deepEqual(a.get('A4').ultimo_movimiento, { tipo: 'venta', fecha: '2026-06-19' });
+});
+
+test('interna reinicia sin ser venta', t => {
+  const a9 = porArt(paradoFixture(t)).get('A9');
+  assert.deepEqual([a9.grupo, a9.dias_parado, a9.al_menos, a9.ultima_venta], ['90', 105, false, '2026-03-01']);
+  assert.deepEqual(a9.ultimo_movimiento, { tipo: 'salida_interna', fecha: '2026-09-01' });
+});
+
+test('sin costo cuenta pero no suma', t => {
+  const r = paradoFixture(t);
+  const a10 = porArt(r).get('A10');
+  assert.equal(a10.grupo, '365');
+  assert.equal(a10.valor_centavos, null);
+  assert.equal(a10.costo_unitario_centavos, null);
+  assert.equal(r.grupos['365'].articulos_sin_costo, 1);
+  assert.equal(r.grupos['365'].valor_centavos, '34800');
+});
+
+test('orden por valor con sin costo al final', t => {
+  assert.deepEqual(paradoFixture(t).articulos.map(a => a.art_id), ['A1', 'A12', 'A11', 'A3', 'A5', 'A6', 'A4', 'A9', 'A10']);
+});
+
+test('historia corta no llega a 365', t => {
+  const { sqlite, s } = prepararDB(t);
+  s.mostrador(3, { fecha: '2026-05-10T11:00:00' });
+  for (const art of ['B1', 'B2']) {
+    s.articulo(3, art);
+    s.existencia(3, art, 10000);
+    s.costo(3, art, '100.000');
+  }
+  s.venta(3, { fecha: '2024-03-01T10:00:00', detalles: [{ art: 'B1' }] });
+  const filas = crearRepositorioSicar(sqlite).inventario.leerBaseInventario(3);
+  const r = paradoDeTienda({ sqlite, filas, sucursal: { id: 3, nombre: 'San Cristóbal' }, ahora: DIC_15, criterio: CRITERIO_SICAR4 });
+  assert.equal(r.historia_desde, '2026-05-01');
+  assert.equal(r.historia_corta, true);
+  const a = porArt(r);
+  assert.deepEqual([a.get('B1').al_menos, a.get('B1').dias_parado, a.get('B1').grupo, a.get('B1').ultima_venta], [true, 228, '180', '2024-03-01']);
+  assert.deepEqual(a.get('B1').ultimo_movimiento, { tipo: 'venta', fecha: '2024-03-01' });
+  assert.deepEqual([a.get('B2').al_menos, a.get('B2').dias_parado, a.get('B2').grupo], [true, 228, '180']);
+  assert.deepEqual(r.grupos['365'], { articulos: 0, valor_centavos: '0', articulos_sin_costo: 0 });
+});
+
+test('reloj inyectable en zona de la tienda', t => {
+  const base = paradoFixture(t);
+  assert.deepEqual(paradoFixture(t, new Date('2026-12-16T05:30:00.000Z')), base, '23:30 del 15 en la tienda');
+  const a2 = porArt(paradoFixture(t, new Date('2026-12-16T06:00:00.000Z'))).get('A2');
+  assert.ok(a2, '00:00 del 16 en la tienda');
+  assert.deepEqual([a2.grupo, a2.dias_parado], ['90', 90]);
+});
