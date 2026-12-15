@@ -240,8 +240,8 @@ function tiendaParada({ sqlite, filas, sucursal, ahora, criterio, fase2, conDeta
  * Cada `valor_centavos` es la suma conocida; `estado` dice si es definitiva.
  */
 function resumirParado({ sqlite, inventario, sucursales, ahora, criterio = CRITERIO_SICAR4, conDetalle = false }) {
-  const base = prepararResumen({ inventario, sucursales, ahora, criterio });
-  const tiendas = base.incluidas.map(sucursal => tiendaDelResumen({ sqlite, base, sucursal, ahora, criterio, conDetalle }));
+  const tiendas = incluidasDe(sucursales).map(sucursal => tiendaDelResumen({ sqlite, inventario, sucursal, ahora, criterio,
+    conDetalle }));
   return cerrarResumen(tiendas, ahora);
 }
 
@@ -250,30 +250,36 @@ const cederHilo = () => new Promise(resolve => setImmediate(resolve));
 /**
  * Lo mismo que resumirParado, pero calcula tienda por tienda y entre una y otra suelta el hilo (setImmediate): el servidor
  * atiende las cajas mientras tanto y ningún bloque dura más que una tienda. Las rutas usan esta.
+ * Solo se cede ENTRE tiendas: cada tienda se lee entera dentro de su bloque (ver tiendaDelResumen).
  */
 async function resumirParadoCediendo({ sqlite, inventario, sucursales, ahora, criterio = CRITERIO_SICAR4, conDetalle = false,
   ceder = cederHilo }) {
-  const base = prepararResumen({ inventario, sucursales, ahora, criterio });
   const tiendas = [];
-  for (const sucursal of base.incluidas) {
+  for (const sucursal of incluidasDe(sucursales)) {
     await ceder();
-    tiendas.push(tiendaDelResumen({ sqlite, base, sucursal, ahora, criterio, conDetalle }));
+    tiendas.push(tiendaDelResumen({ sqlite, inventario, sucursal, ahora, criterio, conDetalle }));
   }
   return cerrarResumen(tiendas, ahora);
 }
 
-function prepararResumen({ inventario, sucursales, ahora, criterio }) {
-  const incluidas = [...sucursales].filter(x => tipoDeTienda(Number(x.id ?? x.sucursal_id)) !== 'virtual')
-    .map(x => ({ ...x, id: Number(x.id ?? x.sucursal_id) })).sort((a, b) => a.id - b.id);
-  const filasPor = new Map(incluidas.map(x => [x.id, []]));
-  for (const f of inventario.leerBaseInventario()) filasPor.get(Number(f.sucursal_id))?.push(f);
-  const fase2 = resumirInventario({ sucursales: incluidas, filas: [...filasPor.values()].flat(), agentes: inventario.leerAgentes(),
-    ahora, criterioConfirmado: criterio });
-  return { incluidas, filasPor, fase2Por: new Map(fase2.tiendas.map(x => [x.sucursal_id, x])) };
-}
+const incluidasDe = sucursales => [...sucursales].filter(x => tipoDeTienda(Number(x.id ?? x.sucursal_id)) !== 'virtual')
+  .map(x => ({ ...x, id: Number(x.id ?? x.sucursal_id) })).sort((a, b) => a.id - b.id);
 
-const tiendaDelResumen = ({ sqlite, base, sucursal, ahora, criterio, conDetalle }) => tiendaParada({ sqlite,
-  filas: base.filasPor.get(sucursal.id), sucursal, ahora, criterio, fase2: base.fase2Por.get(sucursal.id), conDetalle });
+/**
+ * Una tienda se lee COMPLETA en un solo bloque síncrono y dentro de una transacción de lectura: existencias y costos,
+ * agente/frescura (fase 2), movimientos, historia y traspasos no ubicados ven el mismo estado. Un lote del agente que llegue
+ * mientras se cede entre tiendas cae antes o después de la tienda, nunca a la mitad (antes se mezclaban: existencia vieja
+ * con movimientos nuevos daba cifras que no correspondían a ningún momento real).
+ */
+function tiendaDelResumen({ sqlite, inventario, sucursal, ahora, criterio, conDetalle }) {
+  const leer = () => {
+    const filas = inventario.leerBaseInventario(sucursal.id);
+    const agentes = inventario.leerAgentes().filter(a => Number(a.sucursal_id) === sucursal.id);
+    const fase2 = resumirInventario({ sucursales: [sucursal], filas, agentes, ahora, criterioConfirmado: criterio }).tiendas[0];
+    return tiendaParada({ sqlite, filas, sucursal, ahora, criterio, fase2, conDetalle });
+  };
+  return sqlite.inTransaction ? leer() : sqlite.transaction(leer)();
+}
 
 function cerrarResumen(tiendas, ahora) {
   const conDatos = tiendas.filter(x => x.grupos !== null && x.estado !== 'sin_datos');

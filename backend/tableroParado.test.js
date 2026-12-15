@@ -558,3 +558,31 @@ test('la version que cede el hilo da lo mismo y suelta entre tiendas', async t =
   assert.deepEqual(await resumirParadoCediendo({ sqlite, inventario, sucursales: SUCURSALES, ahora: DIC_15 }),
     resumen(sqlite, SUCURSALES));
 });
+test('un lote que llega mientras se cede no mezcla dos estados de una tienda', async t => {
+  const { resumirParadoCediendo } = require('./tableroParado');
+  const { sqlite, s } = prepararDB(t);
+  sembrarFixture(s);
+  sembrarTienda2(s);
+  // C5: vendido en 2025 y otra vez ayer (no parado). El lote cancela la venta de ayer y deja su existencia en 0.
+  s.articulo(2, 'C5');
+  s.existencia(2, 'C5', 10000);
+  s.costo(2, 'C5', '100.000');
+  s.venta(2, { fecha: '2025-01-10T10:00:00', detalles: [{ art: 'C5' }] });
+  const ayer = s.venta(2, { fecha: '2026-12-14T11:00:00', detalles: [{ art: 'C5' }] });
+  s.fresca(2, DIC_15);
+  const lote = () => {
+    sqlite.prepare(`UPDATE sicar_ventas SET estado = 'cancelada' WHERE sucursal_id = 2 AND ven_id = ?`).run(ayer);
+    sqlite.prepare(`UPDATE sicar_existencias SET existencia_diezmilesimas = 0 WHERE sucursal_id = 2 AND art_id = 'C5'`).run();
+  };
+  const antes = tiendaDe(resumen(sqlite, solo(2)), 2);
+  let cesiones = 0;
+  const { inventario } = crearRepositorioSicar(sqlite);
+  const r = await resumirParadoCediendo({ sqlite, inventario, sucursales: solo(1, 2), ahora: DIC_15,
+    ceder: async () => { cesiones += 1; if (cesiones === 2) lote(); } });
+  const despues = tiendaDe(resumen(sqlite, solo(2)), 2);
+  // Antes C5 no está parado (vendido ayer) y después no tiene existencia: en ningún estado real suma. Mezclados (existencia
+  // de antes con movimientos de después) aparecería como parado desde 2025: una cifra que no corresponde a nada.
+  const t2 = tiendaDe(r, 2);
+  assert.ok([antes, despues].some(x => JSON.stringify(x) === JSON.stringify(t2)),
+    `tienda 2 mezcla estados: ${JSON.stringify(t2.total)} (antes ${JSON.stringify(antes.total)}, después ${JSON.stringify(despues.total)})`);
+});
