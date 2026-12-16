@@ -114,6 +114,7 @@ function Detalle({ detalle }) {
   return (
     <div className="min-w-0 space-y-3 border-t pt-3">
       <h3 className="font-semibold break-words">{detalle.nombre}</h3>
+      {detalle.calculado_en && <p className="text-xs text-slate-500">calculado el {fechaHora(detalle.calculado_en)}</p>}
       <Estado p={p} /><Avisos p={p} />
       {disponible && (
         <>
@@ -241,7 +242,7 @@ export default function DineroParado({ onDenegado }) {
         <div className="min-w-0">
           <h2 id="titulo-parado" className="text-base font-semibold">Dinero parado en inventario</h2>
           {resumen?.calculado_en && <p className="text-xs text-slate-500">calculado el {fechaHora(resumen.calculado_en)}</p>}
-          <p className="text-xs text-slate-500">Se recalcula como máximo cada hora.</p>
+          {resumen && <p className="text-xs text-slate-500">Se recalcula como máximo cada hora.</p>}
         </div>
         <button type="button" onClick={cargar} disabled={cargando} className={botonCls}>
           <RefreshCw size={15} className={cargando ? "animate-spin" : ""} /> Actualizar

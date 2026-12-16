@@ -279,6 +279,25 @@ for (const ruta of [RUTA, `${RUTA}/1`]) {
   });
 }
 
+test('cache: calculo colgado vence a los 60 minutos y su falla tardia no borra el nuevo', { timeout: 10000 }, async t => {
+  let liberar;
+  let avisarInicio;
+  const espera = new Promise(resolve => { liberar = resolve; });
+  const empezo = new Promise(resolve => { avisarInicio = resolve; });
+  const c = await prepararCache(t, { antes: async n => {
+    if (n === 1) { avisarInicio(); await espera; throw new Error('fallo tardio'); }
+  } });
+  const colgada = c.pedir();
+  await empezo;
+  c.avanzar(60 * 60 * 1000 + 1);
+  assert.equal((await c.pedir()).status, 200);
+  assert.equal(c.llamadas.length, 2);
+  liberar();
+  assert.equal((await colgada).status, 503);
+  assert.equal((await c.pedir()).status, 200);
+  assert.equal(c.llamadas.length, 2);
+});
+
 test('cache: 400, 404 y 403 no calculan y las validaciones preceden a entradas guardadas', async t => {
   const c = await prepararCache(t);
   for (const id of ['abc', '1.5']) assert.equal((await c.pedir(`${RUTA}/${id}`)).status, 400);

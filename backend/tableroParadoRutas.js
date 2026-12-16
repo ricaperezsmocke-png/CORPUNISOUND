@@ -19,14 +19,13 @@ function registrarRutasTableroParado(app, { obtenerSqlite, repo, obtenerSucursal
   const consultar = (clave, producir) => {
     const entrada = memoria.get(clave);
     const ahora = reloj();
-    if (entrada && (entrada.enCurso || ahora.getTime() - entrada.inicio < vigenciaMs)) return entrada.promesa;
-    const nueva = { inicio: ahora.getTime(), enCurso: true };
+    // También vence un cálculo en curso: uno que nunca termine no cuelga la ruta para siempre.
+    if (entrada && ahora.getTime() - entrada.inicio < vigenciaMs) return entrada.promesa;
+    const nueva = { inicio: ahora.getTime() };
     // Diferir el cálculo permite guardar la promesa antes de empezar, incluso si producir falla síncronamente.
-    nueva.promesa = Promise.resolve().then(() => producir(ahora)).then(resultado => {
-      nueva.enCurso = false;
-      return resultado;
-    }, error => {
-      memoria.delete(clave);
+    nueva.promesa = Promise.resolve().then(() => producir(ahora)).catch(error => {
+      // Un cálculo reemplazado no borra la entrada que lo sustituyó.
+      if (memoria.get(clave) === nueva) memoria.delete(clave);
       throw error;
     });
     memoria.set(clave, nueva);
