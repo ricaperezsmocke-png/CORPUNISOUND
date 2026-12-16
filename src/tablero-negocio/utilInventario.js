@@ -29,7 +29,7 @@ export function pesosDeCentavos(centavos) {
 }
 
 /** Pesos como número decimal en texto para el CSV ("123456.78"), sin $ ni comas: Excel lo suma. */
-function pesosPlanos(centavos) {
+export function pesosPlanos(centavos) {
   if (typeof centavos !== "string" || !ENTERO.test(centavos)) return "";
   const valor = BigInt(centavos);
   const abs = valor < 0n ? -valor : valor;

@@ -759,6 +759,10 @@ if (repoSicar) {
   require("./tableroInventarioRutas").registrarRutasTableroInventario(app, { repo: () => repoSicar.inventario,
     obtenerSucursales: () => DB.pos.sucursales, requiereLogin,
     permiso: requierePermiso("ver_tablero_negocio", resolverPermisosDeRol), global: requiereAlcanceGlobal(resolverPermisosDeRol) });
+  // Dinero parado (plan 2026-12-15): mismo permiso y alcance global; solo lee SICAR y la base de inventario. Ver tableroParadoRutas.js.
+  require("./tableroParadoRutas").registrarRutasTableroParado(app, { obtenerSqlite: () => conexionSqlite,
+    repo: () => repoSicar.inventario, obtenerSucursales: () => DB.pos.sucursales, requiereLogin,
+    permiso: requierePermiso("ver_tablero_negocio", resolverPermisosDeRol), global: requiereAlcanceGlobal(resolverPermisosDeRol) });
   // Ventas y utilidad (plan 2026-12-10): mismo permiso y alcance global; lee la conexión SICAR sin escribir. Ver tableroVentasRutas.js.
   require("./tableroVentasRutas").registrarRutasTableroVentas(app, { obtenerSqlite: () => conexionSqlite,
     obtenerSucursales: () => DB.pos.sucursales, requiereLogin,
