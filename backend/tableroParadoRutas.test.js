@@ -161,3 +161,139 @@ test('una excepcion responde 503 sin detalles internos', async () => {
   assert.equal(registros.length, 2);
   assert.equal(registros[0][0], 'TABLERO_PARADO_FALLO');
 });
+
+async function prepararCache(t, opciones = {}) {
+  const express = require('express');
+  const { registrarRutasTableroParado } = require('./tableroParadoRutas');
+  const { resumirParadoCediendo } = require('./tableroParado');
+  const { requiereLogin, requierePermiso, requiereAlcanceGlobal } = require('./auth');
+  const { permisosDeRol } = require('./roles');
+  const mini = express();
+  const llamadas = [];
+  let ahora = Date.parse('2026-12-16T18:00:00Z');
+  let recibidas = 0;
+  let avisarDos;
+  const dosRecibidas = new Promise(resolve => { avisarDos = resolve; });
+  let tiendas = app.DB.pos.sucursales;
+  mini.use((req, res, next) => {
+    if (++recibidas === 2) avisarDos();
+    next();
+  });
+  const resolver = id => permisosDeRol(app.DB, id);
+  registrarRutasTableroParado(mini, {
+    obtenerSqlite: () => sqlite, repo: () => repo.inventario, obtenerSucursales: () => tiendas,
+    requiereLogin, permiso: requierePermiso('ver_tablero_negocio', resolver), global: requiereAlcanceGlobal(resolver),
+    reloj: () => new Date(ahora),
+    ...(opciones.vigenciaMs === undefined ? {} : { vigenciaMs: opciones.vigenciaMs }),
+    calcular: async datos => {
+      llamadas.push(datos);
+      if (opciones.antes) await opciones.antes(llamadas.length);
+      return resumirParadoCediendo(datos);
+    },
+  });
+  const srv = await new Promise(resolve => { const s = mini.listen(0, '127.0.0.1', () => resolve(s)); });
+  t.after(async () => {
+    srv.closeAllConnections();
+    await new Promise(resolve => srv.close(resolve));
+  });
+  return {
+    llamadas, dosRecibidas,
+    avanzar: ms => { ahora += ms; },
+    quitarTienda: id => { tiendas = tiendas.filter(s => Number(s.id) !== id); },
+    pedir: async (ruta = RUTA, quien = 'autorizado') => {
+      const res = await fetch(`http://127.0.0.1:${srv.address().port}${ruta}`, {
+        headers: { Authorization: `Bearer ${tokens[quien]}` },
+      });
+      return { status: res.status, datos: await res.json(), cache: res.headers.get('cache-control') };
+    },
+  };
+}
+
+test('cache: resumen conserva resultado y hora durante 60 minutos y luego recalcula', async t => {
+  const c = await prepararCache(t);
+  const primero = await c.pedir();
+  c.avanzar(60 * 60 * 1000 - 1);
+  const segundo = await c.pedir();
+  assert.equal(primero.status, 200);
+  assert.deepEqual(segundo, primero);
+  assert.equal(c.llamadas.length, 1);
+  c.avanzar(2);
+  const tercero = await c.pedir();
+  assert.equal(tercero.status, 200);
+  assert.equal(tercero.cache, 'no-store');
+  assert.equal(c.llamadas.length, 2);
+  assert.notEqual(tercero.datos.calculado_en, primero.datos.calculado_en);
+});
+
+test('cache: detalle por tienda independiente del resumen y vigencia inyectable', async t => {
+  const c = await prepararCache(t, { vigenciaMs: 1000 });
+  const primero = await c.pedir(`${RUTA}/1`);
+  c.avanzar(999);
+  assert.deepEqual(await c.pedir(`${RUTA}/1`), primero);
+  assert.equal(c.llamadas.length, 1);
+  assert.equal((await c.pedir(`${RUTA}/2`)).status, 200);
+  assert.equal((await c.pedir()).status, 200);
+  assert.deepEqual(c.llamadas.map(d => [d.conDetalle, d.sucursales[0].id]), [[true, 1], [true, 2], [false, 1]]);
+  c.avanzar(2);
+  const nuevo = await c.pedir(`${RUTA}/1`);
+  assert.notEqual(nuevo.datos.calculado_en, primero.datos.calculado_en);
+  assert.equal(c.llamadas.length, 4);
+  await c.pedir(`${RUTA}/2`);
+  await c.pedir();
+  assert.equal(c.llamadas.length, 4);
+});
+
+for (const ruta of [RUTA, `${RUTA}/1`]) {
+  test(`cache: peticiones simultaneas comparten calculo en ${ruta}`, async t => {
+    let liberar;
+    const espera = new Promise(resolve => { liberar = resolve; });
+    const c = await prepararCache(t, { antes: () => espera });
+    const primera = c.pedir(ruta);
+    const segunda = c.pedir(ruta);
+    await c.dosRecibidas;
+    liberar();
+    const [a, b] = await Promise.all([primera, segunda]);
+    assert.equal(a.status, 200);
+    assert.deepEqual(b, a);
+    assert.equal(c.llamadas.length, 1);
+  });
+
+  test(`cache: falla compartida responde 503 y permite reintentar en ${ruta}`, async t => {
+    let liberar;
+    const espera = new Promise(resolve => { liberar = resolve; });
+    const c = await prepararCache(t, { antes: async n => {
+      if (n === 1) { await espera; throw new Error('fallo simulado'); }
+    } });
+    const primera = c.pedir(ruta);
+    const segunda = c.pedir(ruta);
+    await c.dosRecibidas;
+    liberar();
+    const [a, b] = await Promise.all([primera, segunda]);
+    assert.equal(a.status, 503);
+    assert.deepEqual(b, a);
+    assert.equal(c.llamadas.length, 1);
+    assert.equal((await c.pedir(ruta)).status, 200);
+    assert.equal(c.llamadas.length, 2);
+    assert.equal((await c.pedir(ruta)).status, 200);
+    assert.equal(c.llamadas.length, 2);
+  });
+}
+
+test('cache: 400, 404 y 403 no calculan y las validaciones preceden a entradas guardadas', async t => {
+  const c = await prepararCache(t);
+  for (const id of ['abc', '1.5']) assert.equal((await c.pedir(`${RUTA}/${id}`)).status, 400);
+  for (const id of ['5', '99']) assert.equal((await c.pedir(`${RUTA}/${id}`)).status, 404);
+  for (const quien of ['sinPermiso', 'sinGlobal', 'cajera']) {
+    for (const ruta of [RUTA, `${RUTA}/1`]) assert.equal((await c.pedir(ruta, quien)).status, 403);
+  }
+  assert.equal(c.llamadas.length, 0);
+  assert.equal((await c.pedir()).status, 200);
+  assert.equal((await c.pedir(`${RUTA}/1`)).status, 200);
+  assert.equal(c.llamadas.length, 2);
+  for (const quien of ['sinPermiso', 'sinGlobal', 'cajera']) {
+    for (const ruta of [RUTA, `${RUTA}/1`]) assert.equal((await c.pedir(ruta, quien)).status, 403);
+  }
+  c.quitarTienda(1);
+  assert.equal((await c.pedir(`${RUTA}/1`)).status, 404);
+  assert.equal(c.llamadas.length, 2);
+});
