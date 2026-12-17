@@ -64,14 +64,21 @@ function leerMapa(sqlite) {
     .map(m => [m.sicar_sucursal, m.sucursal_id]));
 }
 
-// Diferencias por articulo entre lo que salio del origen y lo que quedo registrado en el destino.
+// La clave es comun entre tiendas; el art_id solo identifica un articulo dentro de su SICAR.
 function compararPuntas(origen, destino, cantidades) {
   const env = cantidades(origen), rec = cantidades(destino);
   const diferencias = [];
-  for (const art of [...new Set([...env.keys(), ...rec.keys()])].sort()) {
-    const e = env.get(art) ?? 0n, r = rec.get(art) ?? 0n;
-    if (e !== r) {
-      diferencias.push({ art_id: art, enviado: diezmilesimasATexto(e), recibido: diezmilesimasATexto(r), diferencia: diezmilesimasATexto(r - e) });
+  for (const llave of [...new Set([...env.keys(), ...rec.keys()])].sort()) {
+    const enviado = env.get(llave), recibido = rec.get(llave);
+    const e = enviado?.cantidad ?? 0n, r = recibido?.cantidad ?? 0n;
+    const articulo = enviado ?? recibido;
+    if (e !== r || articulo.clave === null) {
+      diferencias.push({
+        clave: articulo.clave, descripcion: enviado?.descripcion || recibido?.descripcion || null,
+        art_id_origen: enviado?.ids.join(',') ?? null, art_id_destino: recibido?.ids.join(',') ?? null,
+        enviado: diezmilesimasATexto(e), recibido: diezmilesimasATexto(r), diferencia: diezmilesimasATexto(r - e),
+        ...(articulo.clave === null ? { sin_clave: true, llave } : {}),
+      });
     }
   }
   return diferencias;
@@ -97,10 +104,21 @@ function consultarTraspasosSicar(sqlite, filtros = {}, alcance, nombresTiendas =
     .all({ desde, hasta, tienda: propia, estado, limite: limiteViejos });
   const candidatas = sqlite.prepare(`SELECT * FROM sicar_traspasos
     WHERE folio = ? AND suc_origen = ? AND suc_destino = ? AND sucursal_id = ?`);
-  const detalle = sqlite.prepare('SELECT art_id, cantidad FROM sicar_traspasos_detalle WHERE sucursal_id = ? AND tra_id = ?');
+  const detalle = sqlite.prepare(`SELECT d.art_id, d.cantidad, a.clave, a.descripcion
+    FROM sicar_traspasos_detalle d
+    LEFT JOIN sicar_articulos a ON a.sucursal_id = d.sucursal_id AND a.art_id = d.art_id
+    WHERE d.sucursal_id = ? AND d.tra_id = ? ORDER BY d.art_id`);
   const cantidades = fila => {
     const m = new Map();
-    for (const d of detalle.all(fila.sucursal_id, fila.tra_id)) m.set(d.art_id, (m.get(d.art_id) ?? 0n) + aDiezmilesimas(d.cantidad));
+    for (const d of detalle.all(fila.sucursal_id, fila.tra_id)) {
+      const clave = d.clave?.trim() || null;
+      const llave = clave === null ? `sin_clave:${fila.sucursal_id}:${d.art_id}` : `clave:${clave}`;
+      if (!m.has(llave)) m.set(llave, { clave, descripcion: d.descripcion, ids: [], cantidad: 0n });
+      const articulo = m.get(llave);
+      articulo.cantidad += aDiezmilesimas(d.cantidad);
+      articulo.ids.push(d.art_id);
+      if (!articulo.descripcion) articulo.descripcion = d.descripcion;
+    }
     return m;
   };
 

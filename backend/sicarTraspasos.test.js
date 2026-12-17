@@ -146,6 +146,10 @@ const tra = (tra_id, folio, extra = {}) => ({ tra_id, folio, suc_origen: '6', su
 function escenario(t, conMapa = true) {
   const { sqlite, repo } = prepararDB(t);
   for (const id of [1, 2, 3]) sqlite.prepare('INSERT OR IGNORE INTO sicar_tiendas (sucursal_id) VALUES (?)').run(id);
+  for (const tienda of [1, 2]) {
+    articulo(sqlite, tienda, '10', 'ART-10');
+    articulo(sqlite, tienda, '11', 'ART-11');
+  }
   sembrar(repo, 1, [
     tra('10', 'F1'),
     tra('11', 'F2', { suc_destino: '3', fecha: '2026-10-22' }),
@@ -161,6 +165,83 @@ function escenario(t, conMapa = true) {
 }
 const consulta = (sqlite, filtros = {}, alcance = TODAS) => consultarTraspasosSicar(sqlite, filtros, alcance, NOMBRES, HOY);
 const ids = r => r.traspasos.map(x => `${x.sucursal_id}:${x.tra_id}`).sort();
+
+function articulo(sqlite, tienda, id, clave, descripcion = 'Guitarra') {
+  sqlite.prepare(`INSERT INTO sicar_articulos (sucursal_id, art_id, clave, descripcion, actualizado_en)
+    VALUES (?, ?, ?, ?, ?)`).run(tienda, id, clave, descripcion, HOY);
+}
+
+function puntasPorClave(t, recibido = '5.0000') {
+  const sqlite = escenario(t);
+  sqlite.exec('DELETE FROM sicar_traspasos_detalle');
+  const insertar = sqlite.prepare('INSERT INTO sicar_traspasos_detalle VALUES (?, ?, ?, ?, 1000, 1160)');
+  insertar.run(1, '10', '12889', '5.0000');
+  insertar.run(2, '20', '12904', recibido);
+  articulo(sqlite, 1, '12889', ' GUIT-1 ', 'Guitarra origen');
+  articulo(sqlite, 2, '12904', 'GUIT-1', 'Guitarra destino');
+  return sqlite;
+}
+
+const diferenciasF1 = sqlite => consulta(sqlite, {}, SOLO(1)).traspasos.find(x => x.tra_id === '10').diferencias;
+
+test('por clave: mismo producto con ids locales distintos no genera diferencias', t => {
+  assert.deepEqual(diferenciasF1(puntasPorClave(t)), []);
+});
+
+test('por clave: faltante conserva descripcion de origen y ambos ids locales', t => {
+  assert.deepEqual(diferenciasF1(puntasPorClave(t, '3.0000')), [{
+    clave: 'GUIT-1', descripcion: 'Guitarra origen', art_id_origen: '12889', art_id_destino: '12904',
+    enviado: '5.0000', recibido: '3.0000', diferencia: '-2.0000',
+  }]);
+});
+
+test('por clave: articulo ausente del catalogo no se oculta ni se empareja por id', t => {
+  const sqlite = puntasPorClave(t);
+  sqlite.exec("DELETE FROM sicar_articulos WHERE sucursal_id = 2 AND art_id = '12904'");
+  assert.deepEqual(diferenciasF1(sqlite), [
+    { clave: 'GUIT-1', descripcion: 'Guitarra origen', art_id_origen: '12889', art_id_destino: null,
+      enviado: '5.0000', recibido: '0.0000', diferencia: '-5.0000' },
+    { clave: null, descripcion: null, art_id_origen: null, art_id_destino: '12904',
+      enviado: '0.0000', recibido: '5.0000', diferencia: '5.0000', sin_clave: true, llave: 'sin_clave:2:12904' },
+  ]);
+  sqlite.exec("DELETE FROM sicar_articulos; UPDATE sicar_traspasos_detalle SET art_id = '12889'");
+  const diferencias = diferenciasF1(sqlite);
+  assert.equal(diferencias.length, 2);
+  assert.ok(diferencias.every(d => d.sin_clave === true && d.clave === null));
+  assert.deepEqual(diferencias.map(d => [d.art_id_origen, d.art_id_destino, d.diferencia]), [
+    ['12889', null, '-5.0000'], [null, '12889', '5.0000'],
+  ]);
+});
+
+test('por clave: suma dos ids de destino y conserva ambos en el faltante', t => {
+  const sqlite = puntasPorClave(t, '1.0000');
+  articulo(sqlite, 2, '12905', 'GUIT-1');
+  sqlite.exec("INSERT INTO sicar_traspasos_detalle VALUES (2, '20', '12905', '2.0000', 1000, 1160)");
+  assert.deepEqual(diferenciasF1(sqlite), [{
+    clave: 'GUIT-1', descripcion: 'Guitarra origen', art_id_origen: '12889', art_id_destino: '12904,12905',
+    enviado: '5.0000', recibido: '3.0000', diferencia: '-2.0000',
+  }]);
+  sqlite.exec("UPDATE sicar_traspasos_detalle SET cantidad = '3.0000' WHERE art_id = '12904'");
+  assert.deepEqual(diferenciasF1(sqlite), []);
+});
+
+test('por clave: clave vacia falla cerrando aunque coincida el id en ambas tiendas', t => {
+  const sqlite = puntasPorClave(t);
+  sqlite.exec("UPDATE sicar_articulos SET clave = '  '; UPDATE sicar_traspasos_detalle SET art_id = '12889' WHERE sucursal_id = 2");
+  articulo(sqlite, 2, '12889', null);
+  const diferencias = diferenciasF1(sqlite);
+  assert.equal(diferencias.length, 2);
+  assert.ok(diferencias.every(d => d.sin_clave && d.clave === null));
+});
+
+test('por clave: la comparacion es exacta y usa el catalogo de cada tienda', t => {
+  const sqlite = puntasPorClave(t);
+  sqlite.exec("UPDATE sicar_articulos SET clave = 'guit-1' WHERE sucursal_id = 2");
+  articulo(sqlite, 1, '12904', 'GUIT-1');
+  const diferencias = diferenciasF1(sqlite);
+  assert.deepEqual(diferencias.map(d => d.clave), ['GUIT-1', 'guit-1']);
+  assert.equal(diferencias[1].descripcion, 'Guitarra destino');
+});
 
 test('alcance: sin ver todas solo la tienda del token, y el filtro de tienda no existe', t => {
   const sqlite = escenario(t);
@@ -202,8 +283,12 @@ test('alertas: sin recibir mas de 3 dias, cancelado, y dias en transito', t => {
 
 test('diferencias por articulo entre enviado y recibido, exactas y solo con mapa y dos puntas', t => {
   const sqlite = escenario(t);
-  const esperadas = [{ art_id: '10', enviado: '5.0000', recibido: '4.0000', diferencia: '-1.0000' },
-    { art_id: '11', enviado: '2.0000', recibido: '0.0000', diferencia: '-2.0000' }];
+  const esperadas = [
+    { clave: 'ART-10', descripcion: 'Guitarra', art_id_origen: '10', art_id_destino: '10',
+      enviado: '5.0000', recibido: '4.0000', diferencia: '-1.0000' },
+    { clave: 'ART-11', descripcion: 'Guitarra', art_id_origen: '11', art_id_destino: null,
+      enviado: '2.0000', recibido: '0.0000', diferencia: '-2.0000' },
+  ];
   for (const [alcance, id] of [[SOLO(1), '10'], [SOLO(2), '20']]) {
     const f = consulta(sqlite, {}, alcance).traspasos.find(x => x.tra_id === id);
     assert.equal(f.conciliacion, 'dos_puntas');
