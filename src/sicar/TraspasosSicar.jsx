@@ -40,7 +40,7 @@ function Desglose({ t }) {
         <table className="w-full max-w-xl text-xs">
           <thead>
             <tr>
-              <th className="px-2 py-1 text-left">Artículo SICAR</th>
+              <th className="px-2 py-1 text-left">Artículo</th>
               <th className={`px-2 py-1 ${DERECHA}`}>Enviado</th>
               <th className={`px-2 py-1 ${DERECHA}`}>Recibido</th>
               <th className={`px-2 py-1 ${DERECHA}`}>Diferencia</th>
@@ -48,8 +48,12 @@ function Desglose({ t }) {
           </thead>
           <tbody>
             {t.diferencias.map((d) => (
-              <tr key={d.art_id}>
-                <td className="px-2 py-1">{d.art_id}</td>
+              <tr key={d.sin_clave ? d.llave : `clave:${d.clave}`}>
+                <td className="px-2 py-1">
+                  {d.sin_clave
+                    ? `Sin clave en SICAR (art. ${d.art_id_origen ?? d.art_id_destino})`
+                    : `${d.clave}${d.descripcion ? ` — ${d.descripcion}` : ''}`}
+                </td>
                 <td className={`px-2 py-1 ${DERECHA}`}>{formatoCantidad(d.enviado)}</td>
                 <td className={`px-2 py-1 ${DERECHA}`}>{formatoCantidad(d.recibido)}</td>
                 <td className={`px-2 py-1 ${DERECHA} font-semibold text-amber-700`}>{formatoCantidad(d.diferencia)}</td>
